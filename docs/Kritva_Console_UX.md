@@ -25,14 +25,26 @@ A left sidebar (navigation only, per the action-hierarchy rule):
 1. **Deals** (`/deals`): every deal, in a table, with status, side, negotiations and who needs you.
    "New deal" is the page's one orange action.
 2. **Negotiations** (`/negotiations`): every conversation across deals, with a "Needs you" filter and
-   a badge in the sidebar. Test negotiations start here or from a deal.
+   a badge in the sidebar. "New negotiation" is the page's one orange action.
 
-Live deals are listed under Deals in the sidebar for one-click access. The account menu sits at the
-bottom; admins see "Admin panel" there.
+Live deals are listed under Deals in the sidebar for one-click access, each with a count of what needs
+you. The account row (name, email) sits at the bottom; admins see "Admin panel" in its menu.
+
+## New negotiation
+
+One dialog, opened from the Negotiations page (any live deal) or a deal's header (that deal chosen):
+
+1. **Deal**: which live deal. Without one, the dialog says so and offers "New deal".
+2. **Who with**: a real counterparty (name, optional phone), or "Play the {side} yourself".
+3. Kritva calls the phone number when the server may dial it; otherwise it makes a private link and
+   shows it to copy and send. The person is added to the deal's counterparty list either way.
+
+Practice always belongs to a deal. The practice page opens on a brief: which deal, what the
+counterparty sees (terms and facts) and suggested openers, so the principal knows what to say.
 
 ## The deal page (`/deals/<id>`)
 
-- Header: breadcrumb, title, status, side, listing code; "Test negotiation" and a "More" menu
+- Header: breadcrumb, title, status, side, listing code; "New negotiation" (live deals) and a "More" menu
   (pause, resume, close, reopen, reset, delete).
 - **Steps rail**: five steps (Describe, Go live, Add counterparties, Negotiate, Approve). The current
   step says in one line what to do next and where. This is the main answer to "what do I do now?".

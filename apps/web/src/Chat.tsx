@@ -25,9 +25,14 @@ interface ChatProps {
    * principal never writes or speaks as the other side.
    */
   readOnly?: boolean;
+  /**
+   * A practice run on one of the principal's deals: before the first message, the panel says which
+   * deal it is, who the principal plays, what that side sees, and offers a first line to try.
+   */
+  practice?: { dealTitle: string } | null;
 }
 
-export function Chat({ view, pending, sending, error, onSend, onRetry, onDisplayed, voice = null, disclose = false, heading = null, readOnly = false }: ChatProps) {
+export function Chat({ view, pending, sending, error, onSend, onRetry, onDisplayed, voice = null, disclose = false, heading = null, readOnly = false, practice = null }: ChatProps) {
   const [draft, setDraft] = useState("");
   const [voiceOn, setVoiceOn] = useState(false);
   const logRef = useRef<HTMLDivElement>(null);
@@ -47,7 +52,8 @@ export function Chat({ view, pending, sending, error, onSend, onRetry, onDisplay
 
   useLayoutEffect(() => {
     const el = logRef.current;
-    if (el) el.scrollTo({ top: el.scrollHeight, behavior: reduced ? "auto" : "smooth" });
+    // Before the first message the panel reads from the top (a practice brief starts with its title).
+    if (el) el.scrollTo({ top: bubbles.length === 0 ? 0 : el.scrollHeight, behavior: reduced ? "auto" : "smooth" });
   }, [messages.length, pending, sending, reduced, view?.outcome.kind]);
 
   const submit = (event?: FormEvent) => {
@@ -88,9 +94,22 @@ export function Chat({ view, pending, sending, error, onSend, onRetry, onDisplay
 
       <div className="chat-log" ref={logRef} role="log" aria-label="Conversation" aria-live="polite">
         {messages.length === 0 && !unsaved ? (
-          <div className="empty">
-            <p>{readOnly ? "Nothing has been said yet." : disclose ? "Send a message to start." : `Write the first message as the ${roles.counterparty}.`}</p>
-          </div>
+          practice && !readOnly && view ? (
+            <PracticeBrief
+              dealTitle={practice.dealTitle}
+              roles={roles}
+              terms={view.listing.terms}
+              facts={view.listing.facts}
+              onTry={(line) => {
+                setDraft(line);
+                inputRef.current?.focus();
+              }}
+            />
+          ) : (
+            <div className="empty">
+              <p>{readOnly ? "Nothing has been said yet." : disclose ? "Send a message to start." : `Write the first message as the ${roles.counterparty}.`}</p>
+            </div>
+          )
         ) : null}
         <AnimatePresence initial={false}>
           {bubbles.map((m) => (
@@ -276,5 +295,60 @@ function TermsList({ terms }: { terms: TermView[] | null }) {
         </div>
       ))}
     </dl>
+  );
+}
+
+/** First lines to try, by the side the principal plays: the one paying, or the one being paid. */
+function openers(roles: Roles): string[] {
+  const payer = /buyer|client|customer|purchaser|tenant/;
+  if (payer.test(roles.counterparty.toLowerCase())) return ["Hi, is this still available?", "What's the lowest you can do?", "Can you include delivery?"];
+  if (payer.test(roles.principal.toLowerCase()) || /seller|vendor|supplier|designer|agency|contractor/.test(roles.counterparty.toLowerCase())) return ["Hi, I can take this on. What's your budget?", "My rate for this is a little higher.", "When do you need it by?"];
+  return ["Hi, I'm interested. Tell me more.", "What's your best offer?"];
+}
+
+/** Before a practice starts: the deal, who you play, what that side sees, and lines to try. */
+function PracticeBrief({ dealTitle, roles, terms, facts, onTry }: { dealTitle: string; roles: Roles; terms: TermView[]; facts: string[]; onTry: (line: string) => void }) {
+  const shown = terms.slice(0, 6);
+  return (
+    <div className="practice-brief">
+      <h3 className="practice-title">
+        You're the {roles.counterparty} for “{dealTitle}”
+      </h3>
+      <p className="practice-text">
+        Kritva negotiates for you, the {roles.principal}, within this deal's limits. Your private limits stay hidden from the {roles.counterparty}, as they would in a real negotiation. Nothing agreed here is real.
+      </p>
+      {(shown.length > 0 || facts.length > 0) && (
+        <div className="practice-sees">
+          <p className="practice-label">What the {roles.counterparty} sees</p>
+          {shown.length > 0 && (
+            <dl className="practice-terms">
+              {shown.map((t) => (
+                <div key={t.termId}>
+                  <dt>{t.name.charAt(0).toUpperCase() + t.name.slice(1)}</dt>
+                  <dd className="tabular">{t.value}</dd>
+                </div>
+              ))}
+            </dl>
+          )}
+          {facts.length > 0 && (
+            <ul className="practice-facts">
+              {facts.slice(0, 4).map((f) => (
+                <li key={f}>{f}</li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+      <div className="practice-try">
+        <p className="practice-label">Try saying</p>
+        <div className="practice-chips">
+          {openers(roles).map((line) => (
+            <button key={line} type="button" className="chip-button" onClick={() => onTry(line)}>
+              {line}
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
   );
 }

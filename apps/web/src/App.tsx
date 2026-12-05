@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
 import { motion, useReducedMotion } from "motion/react";
-import { api, ApiError, type BuyerView, type Decision, type LibrarySummary, type MandateOption, type NegotiationLogRow, type OperatorView, type TermValue } from "./api.ts";
+import { api, ApiError, type BuyerView, type Decision, type LibrarySummary, type NegotiationLogRow, type OperatorView, type TermValue } from "./api.ts";
 import { NegotiationLog, howOf, whoOf } from "./NegotiationLog.tsx";
 import { Chat } from "./Chat.tsx";
 import { InsightsPanel } from "./InsightsPanel.tsx";
@@ -9,7 +9,8 @@ import { DealPage, type DealTab, type DealTarget } from "./DealPage.tsx";
 import { PageHeader } from "./PageHeader.tsx";
 import { Stage, type StageMode } from "./Stage.tsx";
 import { Menu, type MenuItem } from "./Menu.tsx";
-import { ChatsIcon, DealIcon, ShieldIcon, SignOutIcon } from "./icons.tsx";
+import { ChatsIcon, ChevronsUpDownIcon, DealIcon, ShieldIcon, SignOutIcon } from "./icons.tsx";
+import { NewNegotiation, type Started } from "./NewNegotiation.tsx";
 import "./console.css";
 
 const POLL_MS = 2500;
@@ -78,18 +79,18 @@ export function App() {
   const [pending, setPending] = useState<{ id: string; text: string } | null>(null);
   const [sending, setSending] = useState(false);
   const [responding, setResponding] = useState(false);
-  const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [consoleError, setConsoleError] = useState<string | null>(null);
   const reported = useRef(new Set<string>());
-  const [mandates, setMandates] = useState<MandateOption[]>([]);
-  const [mandateId, setMandateId] = useState<string | null>(null);
+  // New negotiation: open with a deal fixed (from its page) or to choose one.
+  const [newFor, setNewFor] = useState<{ dealId: string | null } | null>(null);
   const reducedMotion = useReducedMotion();
   // What the log knows about the open negotiation: who it is with, and whether it is a test.
   const [openRow, setOpenRow] = useState<NegotiationLogRow | null>(null);
   // The sidebar: live deals for one-click access, and how many negotiations need the principal.
   const [deals, setDeals] = useState<LibrarySummary[]>([]);
   const [needsYou, setNeedsYou] = useState(0);
+  const [needsByDeal, setNeedsByDeal] = useState<Map<string, number>>(new Map());
 
   /** Moves to a page, keeping the address in step (Back and Forward follow). */
   const navigate = useCallback(
@@ -122,11 +123,9 @@ export function App() {
     if (counterpartyOnly) return;
     return api
       .listMandates()
-      .then((list) => {
+      .then(() => {
         setAccess(true);
         setConsoleError(null);
-        setMandates(list);
-        setMandateId((current) => (current && list.some((m) => m.id === current) ? current : (list[0]?.id ?? null)));
       })
       .catch((e: unknown) => {
         setAccess(false);
@@ -138,7 +137,13 @@ export function App() {
 
   const loadSidebar = useCallback(() => {
     api.library.list().then(setDeals, () => undefined);
-    api.negotiations().then((rows) => setNeedsYou(rows.filter((r) => r.status === "awaiting_approval").length), () => undefined);
+    api.negotiations().then((rows) => {
+      const waiting = rows.filter((r) => r.status === "awaiting_approval");
+      setNeedsYou(waiting.length);
+      const byDeal = new Map<string, number>();
+      for (const r of waiting) if (r.mandate.id) byDeal.set(r.mandate.id, (byDeal.get(r.mandate.id) ?? 0) + 1);
+      setNeedsByDeal(byDeal);
+    }, () => undefined);
   }, []);
 
   // Who is signed in: a sign-in link's token is used first (and leaves the address at once); otherwise the cookie decides.
@@ -369,20 +374,12 @@ export function App() {
     navigate({ page: "deal", target: { kind: "mandate", id: operator.mandateId.slice("library:".length) }, tab: "instructions" });
   };
 
-  /** A test: the principal plays the other side, by chat or voice, against the chosen deal. */
-  const newNegotiation = async (chosen: string | null = mandateId) => {
-    if (!chosen) return;
-    setStarting(true);
-    try {
-      const { session } = await api.startSession(chosen, null);
-      const title = mandates.find((m) => m.id === chosen)?.title ?? "Test";
-      const now = new Date().toISOString();
-      openNegotiation(session.id, { sessionId: session.id, startedAt: now, lastAt: now, mandate: { id: chosen, title }, counterparty: null, origin: "test", channels: [], calls: { count: 0, seconds: 0 }, messages: 0, status: "active", live: false });
-    } catch (e) {
-      setConsoleError(e instanceof ApiError ? e.message : "Unable to start a test negotiation.");
-    } finally {
-      setStarting(false);
-    }
+  /** A negotiation just started from the dialog: open it, described before the log has caught up. */
+  const openStarted = (st: Started) => {
+    setNewFor(null);
+    const now = new Date().toISOString();
+    openNegotiation(st.sessionId, { sessionId: st.sessionId, startedAt: now, lastAt: now, mandate: { id: st.dealId, title: st.dealTitle }, counterparty: st.counterparty, origin: st.practice ? "test" : "link", channels: [], calls: { count: 0, seconds: 0 }, messages: 0, status: "active", live: false });
+    loadSidebar();
   };
 
   const stageMode: StageMode = auth.status === "signed_out" ? "signin" : auth.status === "signed_in" && (access || consoleError) ? "lift" : "hold";
@@ -412,6 +409,8 @@ export function App() {
   const liveDeals = deals.filter((d) => d.state === "live").slice(0, 6);
   const section = route.page === "deal" || route.page === "deals" ? "deals" : "negotiations";
   const openDealId = route.page === "deal" && route.target.kind === "mandate" ? route.target.id : null;
+  // An open live deal is highlighted in its own list, so Deals above it stays plain.
+  const dealInList = openDealId !== null && liveDeals.some((d) => d.mandateId === openDealId);
   const linkClick = (href: string) => (event: MouseEvent<HTMLAnchorElement>) => {
     // A modified click opens the page in a new tab, as any link does.
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
@@ -436,8 +435,8 @@ export function App() {
                 { id: "negotiations", label: "Negotiations", href: "/negotiations", icon: <ChatsIcon width={16} height={16} />, badge: needsYou > 0 ? needsYou : null },
               ] as const
             ).map((item) => (
-              <a key={item.id} className="nav-item" href={item.href} aria-current={section === item.id ? "page" : undefined} onClick={linkClick(item.href)}>
-                {section === item.id && <motion.span layoutId="nav-active" className="nav-active" transition={reducedMotion ? { duration: 0 } : { type: "spring", duration: 0.35, bounce: 0 }} aria-hidden="true" />}
+              <a key={item.id} className="nav-item" href={item.href} aria-current={section === item.id ? (item.id === "deals" && dealInList ? "true" : "page") : undefined} onClick={linkClick(item.href)}>
+                {section === item.id && !(item.id === "deals" && dealInList) && <motion.span layoutId="nav-active" className="nav-active" transition={reducedMotion ? { duration: 0 } : { type: "spring", duration: 0.35, bounce: 0 }} aria-hidden="true" />}
                 <span className="nav-icon">{item.icon}</span>
                 <span className="nav-label">{item.label}</span>
                 {item.badge !== null && (
@@ -454,14 +453,24 @@ export function App() {
                 Live deals
               </p>
               <ul className="sidebar-list" aria-labelledby="live-deals-label">
-                {liveDeals.map((d) => (
-                  <li key={d.mandateId}>
-                    <a className="nav-sub" href={`/deals/${d.mandateId}`} aria-current={openDealId === d.mandateId ? "page" : undefined} onClick={linkClick(`/deals/${d.mandateId}`)} title={d.title}>
-                      <span className="live-dot" aria-hidden="true" />
-                      <span className="nav-sub-label">{d.title}</span>
-                    </a>
-                  </li>
-                ))}
+                {liveDeals.map((d) => {
+                  const waiting = needsByDeal.get(d.mandateId) ?? 0;
+                  return (
+                    <li key={d.mandateId}>
+                      <a className="nav-sub" href={`/deals/${d.mandateId}`} aria-current={openDealId === d.mandateId ? "page" : undefined} onClick={linkClick(`/deals/${d.mandateId}`)} title={d.title}>
+                        <span className="nav-sub-mark" aria-hidden="true">
+                          <span className="live-dot" />
+                        </span>
+                        <span className="nav-sub-label">{d.title}</span>
+                        {waiting > 0 && (
+                          <span className="nav-sub-count tabular" aria-label={`${waiting} waiting for your approval`}>
+                            {waiting}
+                          </span>
+                        )}
+                      </a>
+                    </li>
+                  );
+                })}
               </ul>
             </div>
           )}
@@ -474,7 +483,11 @@ export function App() {
                     <span className="account-avatar" aria-hidden="true">
                       {(auth.email ?? "K").slice(0, 1).toUpperCase()}
                     </span>
-                    <span className="account-name">{auth.email ?? "Account"}</span>
+                    <span className="account-text">
+                      <span className="account-name">{accountName(auth.email)}</span>
+                      {auth.email && <span className="account-mail">{auth.email}</span>}
+                    </span>
+                    <ChevronsUpDownIcon className="account-chevron" width={14} height={14} aria-hidden="true" />
                   </span>
                 }
                 header={auth.email ? <span className="account-email">{auth.email}</span> : null}
@@ -501,11 +514,7 @@ export function App() {
             onNavigate={(target, tab, replace) => navigate({ page: "deal", target, tab }, replace)}
             onLeave={() => navigate({ page: "deals" })}
             onOpenNegotiation={(id) => openNegotiation(id)}
-            onTest={(id) => {
-              setMandateId(id);
-              void newNegotiation(id);
-            }}
-            testing={starting}
+            onNewNegotiation={(dealId) => setNewFor({ dealId })}
             onChanged={() => {
               loadSidebar();
               void loadMandates();
@@ -514,10 +523,7 @@ export function App() {
         )}
 
         {access && route.page === "negotiations" && (
-          <NegotiationLog
-            onOpen={(row) => openNegotiation(row.sessionId, row)}
-            test={{ mandates: mandates.map((m) => ({ value: m.id, label: m.title, description: m.description })), mandateId, onChoose: setMandateId, onStart: () => void newNegotiation(), starting }}
-          />
+          <NegotiationLog onOpen={(row) => openNegotiation(row.sessionId, row)} onNew={() => setNewFor({ dealId: null })} />
         )}
 
         {access && route.page === "negotiation" && (
@@ -525,7 +531,7 @@ export function App() {
             <PageHeader
               crumbs={[{ label: "Negotiations", href: "/negotiations" }]}
               onCrumb={go}
-              title={openRow ? (openRow.origin === "test" ? "Test negotiation" : whoOf(openRow)) : "Negotiation"}
+              title={openRow ? (openRow.origin === "test" ? `Practice: ${openRow.mandate.title}` : whoOf(openRow)) : "Negotiation"}
               meta={
                 openRow && (
                   <>
@@ -558,6 +564,7 @@ export function App() {
                 onDisplayed={onDisplayed}
                 voice={{ sessionId, onTurn: refreshCurrent }}
                 heading={conversationHeading(openRow, chat)}
+                practice={openRow?.origin === "test" ? { dealTitle: openRow.mandate.title } : null}
                 // A real negotiation is watched, never joined: only a test lets the principal play the other side.
                 readOnly={openRow ? openRow.origin !== "test" : true}
               />
@@ -568,14 +575,23 @@ export function App() {
           </div>
         )}
       </div>
+
+      <NewNegotiation open={newFor} onClose={() => setNewFor(null)} onOpen={openStarted} onNewDeal={() => navigate({ page: "deal", target: { kind: "new" }, tab: "instructions" })} />
     </div>
   );
+}
+
+/** The name shown for the signed-in account: the part of the email before the @. */
+function accountName(email: string | null): string {
+  if (!email) return "Account";
+  const local = email.split("@")[0] ?? email;
+  return local.charAt(0).toUpperCase() + local.slice(1);
 }
 
 /** The conversation panel's title and line in the console: who it is with, or a test and who plays whom. */
 function conversationHeading(row: NegotiationLogRow | null, chat: BuyerView | null): { title: string; subtitle: string; onBack: null } {
   const roles = chat?.roles ?? { principal: "principal", counterparty: "other party" };
   if (!row) return { title: "Conversation", subtitle: "Loading…", onBack: null };
-  if (row.origin === "test") return { title: "Conversation", subtitle: `You play the ${roles.counterparty}. Kritva replies for you.`, onBack: null };
+  if (row.origin === "test") return { title: "Practice conversation", subtitle: `You play the ${roles.counterparty}. Kritva negotiates for you, the ${roles.principal}.`, onBack: null };
   return { title: "Conversation", subtitle: `What Kritva and ${whoOf(row)} said, as it happened.`, onBack: null };
 }

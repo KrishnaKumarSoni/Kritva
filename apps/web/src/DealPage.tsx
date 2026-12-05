@@ -9,9 +9,9 @@
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError, type BoardView, type CounterpartyListView, type IntakeView, type LibraryExample, type LifecycleStep, type PhoneLine } from "./api.ts";
-import { ArchiveIcon, BeakerIcon, CheckIcon, ClockIcon, LockIcon, PauseIcon, PlayIcon, RefreshIcon, TrashIcon } from "./icons.tsx";
+import { ArchiveIcon, CheckIcon, ClockIcon, LockIcon, PauseIcon, PlayIcon, PlusIcon, RefreshIcon, TrashIcon } from "./icons.tsx";
 import { IntakeChat, ListingCode, SideChip, StateChip } from "./IntakeChat.tsx";
-import { CounterpartyTable } from "./CounterpartyTable.tsx";
+import { CounterpartyTable, nameOf } from "./CounterpartyTable.tsx";
 import { Menu, type MenuItem } from "./Menu.tsx";
 import { PageHeader } from "./PageHeader.tsx";
 
@@ -29,9 +29,8 @@ interface Props {
   /** Back to the list, after the deal is deleted. */
   onLeave: () => void;
   onOpenNegotiation: (sessionId: string) => void;
-  /** Starts a test negotiation with this deal: you play the counterparty. */
-  onTest: (mandateOptionId: string) => void;
-  testing: boolean;
+  /** Opens New negotiation with this deal chosen. */
+  onNewNegotiation: (dealId: string) => void;
   /** Something changed that the sidebar shows (a deal went live, was renamed, paused or deleted). */
   onChanged: () => void;
 }
@@ -48,7 +47,7 @@ const DONE: Record<LifecycleStep, string> = {
 /** One "new deal" conversation per click, even when React runs the effect twice. */
 let creatingNew: Promise<IntakeView> | null = null;
 
-export function DealPage({ target, tab, onNavigate, onLeave, onOpenNegotiation, onTest, testing, onChanged }: Props) {
+export function DealPage({ target, tab, onNavigate, onLeave, onOpenNegotiation, onNewNegotiation, onChanged }: Props) {
   const [view, setView] = useState<IntakeView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [examples, setExamples] = useState<LibraryExample[]>([]);
@@ -228,9 +227,9 @@ export function DealPage({ target, tab, onNavigate, onLeave, onOpenNegotiation, 
         actions={
           <>
             {state === "live" && mandateId && (
-              <button type="button" className="button button-secondary" onClick={() => onTest(`library:${mandateId}`)} disabled={testing} title="You play the counterparty; Kritva negotiates for you">
-                {testing ? <span className="spinner" aria-hidden="true" /> : <BeakerIcon />}
-                Test negotiation
+              <button type="button" className="button button-secondary" onClick={() => onNewNegotiation(mandateId)}>
+                <PlusIcon />
+                New negotiation
               </button>
             )}
             {menu.length > 0 && <Menu label={`More actions for ${title}`} items={menu} />}
@@ -356,9 +355,9 @@ function DealSteps({ view, board, people, approvals, tab, onTab }: { view: Intak
       : current === 1
         ? { lead: "Make it live.", text: "Check the summary card in the chat, then press Make it live. Kritva can't negotiate until you do.", go: "instructions" }
         : current === 2
-          ? { lead: "Add counterparties.", text: "Add who Kritva should negotiate with. With a phone number, Kritva calls them; without one, they get a private link.", go: "counterparties" }
+          ? { lead: "Add counterparties.", text: "Use New negotiation to call someone or send them a private link, or add several people below and call them together.", go: "counterparties" }
           : current === 3
-            ? { lead: "Start negotiating.", text: "Call your counterparties below. Kritva negotiates with each one, and their offers appear in the table.", go: "counterparties" }
+            ? { lead: "Waiting for counterparties.", text: "Kritva starts as soon as each one picks up or opens their private link. Their offers appear in the table.", go: "counterparties" }
             : current === 4
               ? approvals > 0
                 ? { lead: `${approvals === 1 ? "An offer is" : `${approvals} offers are`} waiting for you.`, text: "Approve the one you want. Kritva confirms it and politely tells the others.", go: "counterparties" }
@@ -484,7 +483,7 @@ function Approvals({ mandateId, board, onRefresh, onError }: { mandateId: string
         {rows.map((row, i) => {
           const a = row.approval!;
           const held = a.heldBy !== null && a.purpose === "acceptance";
-          const who = row.name ?? "A counterparty";
+          const who = nameOf(row);
           return (
             <motion.article key={a.requestId} className="deal-approval" aria-labelledby={`approval-${a.requestId}`} initial={reduced ? { opacity: 0 } : { opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={spring}>
               <div className="deal-approval-head">

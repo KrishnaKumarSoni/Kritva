@@ -61,6 +61,15 @@ function standing(row: BoardRowView | null, entry: CounterpartyEntryView | null,
   return STATUS[row.status];
 }
 
+/** Someone on the deal without a name: how they came in says who they are. */
+export function nameOf(row: Pick<BoardRowView, "name" | "via"> | null, entry: { name: string } | null = null): string {
+  if (entry?.name) return entry.name;
+  if (row?.name) return row.name;
+  if (row?.via === "console") return "You (practice)";
+  if (row?.via === "phone" || row?.via === "listing") return "Caller from the listing";
+  return "Visitor with a link";
+}
+
 function channelOf(row: BoardRowView | null, entry: CounterpartyEntryView | null): string {
   const phone = entry?.phone ? `Phone ···${entry.phone.replace(/\D/g, "").slice(-4)}` : null;
   if (!row) return phone ?? "No number, gets a link";
@@ -183,9 +192,11 @@ export function CounterpartyTable({ mandateId, state, pending, title, board, lis
       : concluded
         ? "This deal is agreed, so nobody else is called."
         : entries.length === 0
-          ? "Add a name, and a phone number if Kritva should call them."
+          ? "Add several people here and call them together, or use New negotiation to start with one person now."
           : pendingReach === 0
-            ? `${blocked.size > 0 ? "Everyone Kritva may call has been contacted" : "Everyone on the list has been contacted"}, once each. To try someone again, use the call button on their row.`
+            ? entries.some((e) => e.phone) && canCall
+              ? `${blocked.size > 0 ? "Everyone Kritva may call has been contacted" : "Everyone on the list has been contacted"}, once each. To try someone again, use the call button on their row.`
+              : "Everyone on the list has their private link. Copy it again from their row if they need it."
             : `${toCall.length > 0 ? `Kritva calls ${names(toCall)}, one call each` : ""}${toCall.length > 0 && toLink.length > 0 ? ". " : ""}${toLink.length > 0 ? `${names(toLink)} ${toLink.length === 1 ? "gets" : "get"} a private link${canCall ? "" : " because calling out is off on this server"}` : ""}.`;
 
   return (
@@ -196,10 +207,10 @@ export function CounterpartyTable({ mandateId, state, pending, title, board, lis
             Counterparties
           </h2>
           <p className="section-sub tabular">
-            {mandateId ? `Who Kritva negotiates with. ${entries.length} of ${max} listed; numbers stay with you.` : `Who Kritva will negotiate with for ${title}.`}
+            {mandateId ? `Everyone Kritva is negotiating with on this deal. Phone numbers stay with you.` : `Who Kritva will negotiate with for ${title}.`}
           </p>
         </div>
-        {mandateId && (
+        {mandateId && (canStart || busy === "start") && (
           <div className="section-actions">
             <button type="button" className={`button ${canStart && !primaryTaken ? "button-accent" : "button-secondary"}`} disabled={!canStart || busy === "start"} aria-describedby={hint ? "people-hint" : undefined} onClick={() => void startCampaign()}>
               {busy === "start" ? <span className="spinner" aria-hidden="true" /> : toCall.length > 0 || toLink.length === 0 ? <PhoneIcon /> : null}
@@ -254,7 +265,7 @@ export function CounterpartyTable({ mandateId, state, pending, title, board, lis
           <AnimatePresence initial={false}>
             {rows.map(({ key, entry, row }) => {
               const status = standing(row, entry, board?.concluded?.name ?? null);
-              const who = entry?.name ?? row?.name ?? (row?.via === "phone" || row?.via === "listing" ? "Caller from the listing" : "Walk-in");
+              const who = nameOf(row, entry);
               const sessionId = entry?.sessionId ?? row?.sessionId ?? null;
               const held = entry ? blocked.get(entry.id) : undefined;
               const finished = Boolean(entry?.sessionId) && entry !== null && !entry.open;

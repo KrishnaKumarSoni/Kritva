@@ -9,7 +9,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent, type
 import { api, ApiError, type IntakeMessageView, type IntakeView, type LibraryExample, type MandateReview, type PhoneLine, type PrincipalSide } from "./api.ts";
 import { adLine, lineNumberFor } from "./listing-line.ts";
 import { GoLive } from "./GoLive.tsx";
-import { AlertIcon, BeakerIcon, CheckIcon, CopyIcon, ImageIcon, LockIcon, PhoneIcon, SendIcon, SparkIcon, XIcon } from "./icons.tsx";
+import { AlertIcon, CheckIcon, CopyIcon, ImageIcon, LockIcon, PhoneIcon, SendIcon, SparkIcon, XIcon } from "./icons.tsx";
 
 const spring = { type: "spring", duration: 0.35, bounce: 0 } as const;
 const MAX_IMAGES = 4;
@@ -23,8 +23,6 @@ interface Props {
   onChange: (view: IntakeView) => void;
   /** After a mandate is created or goes live, so the list can refresh. */
   onSaved: () => void;
-  /** Starts a test negotiation with this deal (shown in the chat's own header when not embedded). */
-  onUse?: (mandateOptionId: string) => void;
   /** Inside the deal page, which already shows the title, state, listing code and actions. */
   embedded?: boolean;
 }
@@ -35,7 +33,7 @@ interface Attachment {
   url: string;
 }
 
-export function IntakeChat({ view, examples, line = null, onChange, onSaved, onUse, embedded = false }: Props) {
+export function IntakeChat({ view, examples, line = null, onChange, onSaved, embedded = false }: Props) {
   const [text, setText] = useState("");
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [pending, setPending] = useState<{ text: string; images: string[] } | null>(null);
@@ -189,12 +187,6 @@ export function IntakeChat({ view, examples, line = null, onChange, onSaved, onU
           </h2>
           <StateChip state={view.state === "new" && hasUserMessage ? "draft" : view.state} />
         </div>
-        {view.state === "live" && view.mandateId && onUse && (
-          <button type="button" className="button button-secondary button-small" onClick={() => onUse(`library:${view.mandateId}`)} title="Start a test negotiation with this deal">
-            <BeakerIcon />
-            Test it
-          </button>
-        )}
       </header>
       )}
 

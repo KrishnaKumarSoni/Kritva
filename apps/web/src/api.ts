@@ -648,7 +648,9 @@ export const api = {
   deals: {
     board: (mandateId: string) => call<BoardView>("GET", `/api/operator/library/${mandateId}/board`),
     counterparties: (mandateId: string) => call<CounterpartyListView>("GET", `/api/operator/library/${mandateId}/counterparties`),
-    addCounterparty: (mandateId: string, input: { name: string; phone: string | null }) => call<CounterpartyListView>("POST", `/api/operator/library/${mandateId}/counterparties`, input),
+    addCounterparty: (mandateId: string, input: { name: string; phone: string | null }) => call<CounterpartyListView & { entry: CounterpartyEntryView }>("POST", `/api/operator/library/${mandateId}/counterparties`, input),
+    /** Starts one listed counterparty now: Kritva calls them if it may, or opens a negotiation reached by a private link. */
+    startCounterparty: (mandateId: string, entryId: string) => call<{ sessionId: string; link: string; call: unknown; callError: string | null }>("POST", `/api/operator/library/${mandateId}/counterparties/${entryId}/start`),
     removeCounterparty: (mandateId: string, entryId: string) => call<CounterpartyListView>("DELETE", `/api/operator/library/${mandateId}/counterparties/${entryId}`),
     start: (mandateId: string) => call<CounterpartyListView & { started: Array<{ entryId: string; sessionId: string }>; refused: Array<{ entryId: string; message: string }>; calls: Array<{ entryId: string; ok: boolean; message: string | null }>; blocked: CampaignView["blocked"]; campaign: CampaignView }>("POST", `/api/operator/library/${mandateId}/start`),
     callCounterparty: (mandateId: string, entryId: string) => call<unknown>("POST", `/api/operator/library/${mandateId}/counterparties/${entryId}/call`, { clientRequestId: crypto.randomUUID() }),

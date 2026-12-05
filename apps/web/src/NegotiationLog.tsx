@@ -6,14 +6,13 @@
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useCallback, useEffect, useState } from "react";
 import { api, ApiError, type NegotiationLogRow } from "./api.ts";
-import { BeakerIcon, ChevronIcon, PhoneIcon } from "./icons.tsx";
-import { Select, type SelectOption } from "./Select.tsx";
+import { BeakerIcon, ChevronIcon, PhoneIcon, PlusIcon } from "./icons.tsx";
 import { PageHeader } from "./PageHeader.tsx";
 
 const POLL_MS = 5000;
 const spring = { type: "spring", duration: 0.35, bounce: 0 } as const;
 
-const STATUS: Record<NegotiationLogRow["status"], { label: string; tone: "live" | "wait" | "done" | "stop" }> = {
+const STATUS: Record<NegotiationLogRow["status"], { label: string; tone: "live" | "wait" | "done" | "stop" | "plain" }> = {
   active: { label: "Negotiating", tone: "live" },
   awaiting_approval: { label: "Needs you", tone: "wait" },
   paused: { label: "Paused", tone: "wait" },
@@ -27,12 +26,12 @@ const FILTERS: Array<{ id: Filter; label: string }> = [
   { id: "all", label: "All" },
   { id: "needs", label: "Needs you" },
   { id: "real", label: "With counterparties" },
-  { id: "test", label: "Tests" },
+  { id: "test", label: "Practice" },
 ];
 
 export function whoOf(row: NegotiationLogRow): string {
   if (row.counterparty) return row.counterparty;
-  if (row.origin === "test") return "Test negotiation";
+  if (row.origin === "test") return "Practice";
   if (row.origin === "phone_in") return "Phone caller";
   if (row.origin === "phone_out") return "Outbound call";
   if (row.origin === "listing") return "From the listing";
@@ -43,7 +42,7 @@ export function howOf(row: NegotiationLogRow): string {
   const voice = row.channels.includes("voice") ? " · voice" : "";
   if (row.origin === "phone_in") return "Phone · inbound";
   if (row.origin === "phone_out") return "Phone · outbound";
-  if (row.origin === "test") return `Test here${voice}`;
+  if (row.origin === "test") return `Played by you${voice}`;
   if (row.origin === "listing") return `Listing chat${voice}`;
   return `Chat link${voice}`;
 }
@@ -65,15 +64,7 @@ function when(iso: string): string {
   return new Date(iso).toLocaleDateString([], { day: "numeric", month: "short" });
 }
 
-interface TestAction {
-  mandates: SelectOption[];
-  mandateId: string | null;
-  onChoose: (id: string) => void;
-  onStart: () => void;
-  starting: boolean;
-}
-
-export function NegotiationLog({ onOpen, onRows, test }: { onOpen: (row: NegotiationLogRow) => void; onRows?: (rows: NegotiationLogRow[]) => void; test: TestAction }) {
+export function NegotiationLog({ onOpen, onRows, onNew }: { onOpen: (row: NegotiationLogRow) => void; onRows?: (rows: NegotiationLogRow[]) => void; onNew: () => void }) {
   const [rows, setRows] = useState<NegotiationLogRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<Filter>("all");
@@ -107,7 +98,7 @@ export function NegotiationLog({ onOpen, onRows, test }: { onOpen: (row: Negotia
     <div className="page">
       <PageHeader
         title="Negotiations"
-        description="Every conversation Kritva has had for you, across all deals. Open one to read it and see what Kritva knows."
+        description="Each negotiation is Kritva talking with one person about one of your deals. Open one to follow the conversation and approve offers."
         meta={
           rows ? (
             <span className="page-meta-item tabular" aria-live="polite">
@@ -118,14 +109,11 @@ export function NegotiationLog({ onOpen, onRows, test }: { onOpen: (row: Negotia
           ) : null
         }
         actions={
-          // A test: you play the counterparty against one of your deals. The page's one orange action.
-          <div className="page-action">
-            <Select label="Deal to test" value={test.mandateId} options={test.mandates} onChange={test.onChoose} />
-            <button type="button" className="button button-accent" onClick={test.onStart} disabled={test.starting || !test.mandateId}>
-              {test.starting ? <span className="spinner" aria-hidden="true" /> : <BeakerIcon />}
-              Test negotiation
-            </button>
-          </div>
+          // Starting one is the page's one orange action: pick a deal, then who (or play the other side yourself).
+          <button type="button" className="button button-accent" onClick={onNew}>
+            <PlusIcon />
+            New negotiation
+          </button>
         }
       />
 
@@ -153,13 +141,14 @@ export function NegotiationLog({ onOpen, onRows, test }: { onOpen: (row: Negotia
         </div>
         {rows && shown.length === 0 ? (
           <p className="board-none">
-            {filter === "needs" ? "Nothing needs you right now. When a counterparty accepts terms that need your approval, it shows here." : filter === "test" ? "No tests yet. Pick a deal above and start a test negotiation: you play the counterparty." : filter === "real" ? "No negotiations with counterparties yet. Open a deal, add counterparties and start the calls." : "No negotiations yet. Open a deal and add counterparties, or start a test negotiation above."}
+            {filter === "needs" ? "Nothing needs you right now. When a counterparty accepts terms that need your approval, it shows here." : filter === "test" ? "No practice yet. Use New negotiation and choose to play the other side yourself, to see how Kritva negotiates a deal." : filter === "real" ? "No negotiations with counterparties yet. Use New negotiation to call someone or send them a private link." : "No negotiations yet. Use New negotiation to start one: Kritva calls someone, sends them a private link, or lets you play the other side."}
           </p>
         ) : (
           <ol className="log-list">
             <AnimatePresence initial={false}>
               {shown.map((row) => {
-                const status = STATUS[row.status];
+                // A private link nobody has opened yet hasn't started: say so rather than "Negotiating".
+                const status = row.status === "active" && row.origin === "link" && row.messages === 0 ? { label: "Link sent", tone: "plain" as const } : STATUS[row.status];
                 return (
                   <motion.li key={row.sessionId} layout={!reduced} initial={reduced ? { opacity: 0 } : { opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={spring}>
                     <button type="button" className="log-row" onClick={() => onOpen(row)}>

@@ -251,6 +251,40 @@ export function registerGroupRoutes(app: Hono, deps: GroupRouteDeps): void {
     return c.json({ ...result, ...(await listView(id)), campaign: await campaignPlan(id) }, reachedNow > 0 ? 201 : 200);
   });
 
+  /**
+   * Starts one listed counterparty now (the console's New negotiation), and nobody else on the list:
+   * Kritva calls them when they have a number it may call; otherwise their negotiation opens and is
+   * reached with a private link. Someone already in an open negotiation keeps it.
+   */
+  app.post("/api/operator/library/:id/counterparties/:entryId/start", async (c) => {
+    const id = c.req.param("id");
+    const detail = found(id);
+    if (!detail) return c.json({ error: "not_found" }, 404);
+    const entry = library.counterparties(id).find((e) => e.id === c.req.param("entryId"));
+    if (!entry) return c.json({ error: "not_found" }, 404);
+    const active = library.active(id);
+    if (!active || detail.state !== "live") return c.json({ error: "not_live", message: "Make this deal live before starting negotiations." }, 409);
+    if (groups.latestFor(id)?.concluded) return c.json({ error: "deal_concluded", message: "This deal is already agreed." }, 409);
+    const out = await oneAtATime(id, async (): Promise<{ status: 201 | 400 | 409; json: Record<string, unknown> }> => {
+      const dialable = entry.phone && dialer ? (dialer.canDial ? dialer.canDial(entry.phone) : ({ ok: true } as const)) : null;
+      let sessionId = await openSessionFor(groups, id, entry.id);
+      if (!sessionId) {
+        if (groups.latestFor(id)?.members.some((m) => m.entryId === entry.id)) return { status: 409, json: { error: "already_negotiated", message: `Kritva has already negotiated with ${entry.name} for this deal.` } };
+        const r = await startNegotiation(groups, record, { mandate: active.mandate, source: { mandateId: id, revision: active.revision }, entryId: entry.id, via: dialable?.ok ? "phone" : "link" });
+        if (!r.ok) return { status: r.status, json: { error: r.error, message: r.message } };
+        sessionId = r.sessionId;
+      }
+      const link = `/?view=buyer#session=${sessionId}`;
+      if (!dialer || !entry.phone || !dialable) return { status: 201, json: { sessionId, link, call: null, callError: null } };
+      if (!dialable.ok) return { status: 201, json: { sessionId, link, call: null, callError: dialable.message } };
+      const current = (await dialer.listForSession(sessionId)).find((x) => x.state !== "ended");
+      if (current) return { status: 201, json: { sessionId, link, call: current, callError: null } };
+      const placed = await dialer.call({ sessionId, to: entry.phone, clientRequestId: `start-${sessionId}` });
+      return { status: 201, json: { sessionId, link, call: placed.ok ? placed.call : null, callError: placed.ok ? null : placed.message } };
+    });
+    return c.json(out.json, out.status);
+  });
+
   /** Calls one listed counterparty (again): their open negotiation, or a new one within the cap. */
   app.post("/api/operator/library/:id/counterparties/:entryId/call", async (c) => {
     const id = c.req.param("id");

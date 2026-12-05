@@ -89,7 +89,7 @@ const STEPS: Array<{ wait: number; run: (s: DemoState) => DemoState }> = [
   { wait: 1700, run: (s) => ({ ...s, rows: set(s.rows, "sharma", { status: "waiting" }), lines: CALL.slice(0, 8), phase: "approval", shownAt: Date.now(), note: "Kritva asks you before it commits. Your turn." }) },
 ];
 
-const initial = (): DemoState => ({ step: 0, rows: ROWS, lines: [], table: null, note: "Kritva starts 4 negotiations for 1 mandate.", phase: "running", shownAt: null, yourTime: 0 });
+const initial = (): DemoState => ({ step: 0, rows: ROWS, lines: [], table: null, note: "Kritva starts 4 negotiations for 1 deal.", phase: "running", shownAt: null, yourTime: 0 });
 
 const rupees = (n: number) => `₹${n.toLocaleString("en-IN")}`;
 
@@ -171,7 +171,6 @@ export function HeroBoard() {
           <span className="lp-board-tabs">
             <span className="lp-board-tab-on">Deals</span>
             <span>Negotiations</span>
-            <span>Mandates</span>
           </span>
           <span className="lp-board-avatar">K</span>
         </div>

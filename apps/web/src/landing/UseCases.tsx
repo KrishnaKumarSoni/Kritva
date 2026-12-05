@@ -51,7 +51,7 @@ const CASES: Case[] = [
     id: "platforms",
     tab: "Platforms",
     side: "Host Kritva",
-    title: "Add negotiation to your app with a mandate, not new code.",
+    title: "Add negotiation to your app by describing the deal, not writing code.",
     body: "Classifieds, rental sites, B2B marketplaces and call assistants give Kritva the case and the user's authority. Kritva sends back progress, approvals and the outcome.",
     facts: ["The core has no rules for a specific case. Each use case is data.", "The same checks run for each host and each side.", "Text chat, browser voice and phone, in and out."],
     board: { title: "Used scooter, 2021 model", side: "sell", unit: "", limit: 52_000, rows: [["Arjun", "Chat", 54_000], ["Meera", "Phone", 51_500], ["Vikram", "Chat", 50_000]] },

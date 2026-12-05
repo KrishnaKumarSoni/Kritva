@@ -131,6 +131,36 @@ describe("several counterparties: starting negotiations", () => {
   });
 });
 
+describe("several counterparties: starting one person (New negotiation)", () => {
+  it("starts only that person: a link without a number, a call with one, and nobody else on the list", async () => {
+    const dialer = new FakeDialer();
+    const { call, mandateId, groups } = groupSetup(3, dialer);
+    await call("POST", `/api/operator/library/${mandateId}/counterparties`, { name: "Waiting" });
+    const asha = (await call("POST", `/api/operator/library/${mandateId}/counterparties`, { name: "Asha" })).json.entry;
+    const linked = await call("POST", `/api/operator/library/${mandateId}/counterparties/${asha.id}/start`);
+    expect(linked.status).toBe(201);
+    expect(linked.json).toMatchObject({ call: null, callError: null, link: `/?view=buyer#session=${linked.json.sessionId}` });
+    const ravi = (await call("POST", `/api/operator/library/${mandateId}/counterparties`, { name: "Ravi", phone: "98450 12345" })).json.entry;
+    const called = await call("POST", `/api/operator/library/${mandateId}/counterparties/${ravi.id}/start`);
+    expect(called.json.call).toMatchObject({ state: "ringing" });
+    expect(dialer.numbers).toEqual(["9845012345"]);
+    // Starting Asha again keeps her negotiation; "Waiting" was never reached.
+    expect((await call("POST", `/api/operator/library/${mandateId}/counterparties/${asha.id}/start`)).json.sessionId).toBe(linked.json.sessionId);
+    expect(groups.latestFor(mandateId)!.members.map((m) => m.via)).toEqual(["link", "phone"]);
+  });
+
+  it("gives a link, with the reason, when the number can't be called", async () => {
+    const dialer = new FakeDialer();
+    dialer.blocked.add("9845012345");
+    const { call, mandateId } = groupSetup(3, dialer);
+    const ravi = (await call("POST", `/api/operator/library/${mandateId}/counterparties`, { name: "Ravi", phone: "98450 12345" })).json.entry;
+    const r = await call("POST", `/api/operator/library/${mandateId}/counterparties/${ravi.id}/start`);
+    expect(r.status).toBe(201);
+    expect(r.json).toMatchObject({ call: null, callError: "Calling this number isn't allowed yet." });
+    expect(dialer.numbers).toEqual([]);
+  });
+});
+
 describe("several counterparties: the board", () => {
   it("shows one row per counterparty with the best offer starred and offers outside the limits flagged", async () => {
     const { call, mandateId, say, offer } = groupSetup();

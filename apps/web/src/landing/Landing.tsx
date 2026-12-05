@@ -1,6 +1,6 @@
 /**
  * Kritva's landing page, at "/". Every other address is the console (App.tsx), so sign-in works as it
- * always did: "Sign in" opens /signin and "Start a test negotiation" opens /negotiations, where the
+ * always did: "Sign in" opens /signin and "Start a deal" opens /deals/new, where the
  * curtain carries the email-link and passkey forms. An email without access can request it there.
  *
  * Show, not tell: the hero runs a live deal board, the features are small pieces of the product, and the
@@ -16,7 +16,7 @@ import { UseCases } from "./UseCases.tsx";
 import { ArrowDownIcon, ChatIcon, LanguageIcon, Rings } from "./marks.tsx";
 import "./landing.css";
 
-const START = "/negotiations";
+const START = "/deals/new";
 const SIGN_IN = "/signin";
 const ease = [0.2, 0, 0, 1] as const;
 
@@ -76,7 +76,7 @@ export function Landing() {
           </nav>
           <div className="lp-nav-end">
             {signedIn ? (
-              <a className="lp-btn lp-btn-ink lp-btn-sm" href={START}>
+              <a className="lp-btn lp-btn-ink lp-btn-sm" href="/deals">
                 Open the console
                 <ArrowRightIcon className="lp-btn-arrow" width={14} height={14} />
               </a>
@@ -105,7 +105,7 @@ export function Landing() {
 
         <Safety />
 
-        <Section id="use-cases" label="Use cases" title="Built for teams that negotiate all day." lead="Procurement, sales desks, freight brokers and platforms use the same core. Each new kind of deal is a new mandate, not new code.">
+        <Section id="use-cases" label="Use cases" title="Built for teams that negotiate all day." lead="Procurement, sales desks, freight brokers and platforms use the same core. Each new kind of deal is set up in a chat, not in code.">
           <UseCases />
         </Section>
 
@@ -172,7 +172,7 @@ function Section({ id, label, title, lead, soft = false, children }: { id: strin
 function StartButton({ size = "lg" }: { size?: "lg" | "md" }) {
   return (
     <a className={`lp-btn lp-btn-accent${size === "lg" ? " lp-btn-lg" : ""}`} href={START}>
-      Start a test negotiation
+      Start a deal
       <ArrowRightIcon className="lp-btn-arrow" width={16} height={16} />
     </a>
   );
@@ -270,9 +270,9 @@ function HowSteps() {
           <div className="lp-step-copy">
             <span className="lp-step-num">1</span>
             <h3 className="lp-h3">Describe the deal</h3>
-            <p>Write it in a chat, or paste a picture. Kritva drafts the mandate and asks only for what is missing.</p>
+            <p>Write it in a chat, or paste a picture. Kritva drafts the deal and asks only for what is missing.</p>
           </div>
-          <div className="lp-frag" aria-label="Example: a mandate made in a chat">
+          <div className="lp-frag" aria-label="Example: a deal set up in a chat">
             <p className="lp-frag-you">Buy 40 ergonomic chairs for our HSR office. Up to ₹7,500 a chair. Delivery by 15 Dec.</p>
             <dl className="lp-mandate">
               <div className="lp-mandate-head">
@@ -349,7 +349,7 @@ function HowSteps() {
         <div className="lp-mid-cta">
           <p>
             <b>Try it from the other side.</b>
-            A test negotiation puts you in the counterparty's seat. You make offers by chat or voice, and Kritva negotiates against you.
+            Set up a deal, then practice it: you take the counterparty's seat, make offers by chat or voice, and Kritva negotiates against you.
           </p>
           <StartButton size="md" />
         </div>
@@ -407,7 +407,7 @@ const FAQ = [
   },
   {
     q: "Can Kritva agree to a deal that I did not approve?",
-    a: "No. When your mandate says “Ask me first”, Kritva stops and asks you. The deal is final only when you approve and the counterparty says yes again.",
+    a: "No. When your deal says “Ask me first”, Kritva stops and asks you. The deal is final only when you approve and the counterparty says yes again.",
   },
   {
     q: "Why not give a chatbot a prompt?",
@@ -474,7 +474,7 @@ function FinalCta() {
           <h2 id="final-title" className="lp-display">
             Put Kritva on your next deal.
           </h2>
-          <p className="lp-lead">Set one mandate. Watch every offer on one board. Approve the best one.</p>
+          <p className="lp-lead">Set up one deal. Watch every offer on one board. Approve the best one.</p>
           <div className="lp-cta-row">
             <StartButton />
           </div>
