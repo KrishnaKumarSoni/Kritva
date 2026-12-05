@@ -68,7 +68,7 @@ export class IntakeService {
    */
   forMandate(mandateId: string): IntakeResult<IntakeConversation> {
     const detail = this.#library.get(mandateId);
-    if (!detail || detail.deleted) return { ok: false, code: "not_found", message: "That mandate does not exist." };
+    if (!detail || detail.deleted) return { ok: false, code: "not_found", message: "That deal does not exist." };
     const existing = this.#store.forMandate(mandateId);
     if (existing) return { ok: true, value: existing };
     const at = this.#now().toISOString();
@@ -203,7 +203,7 @@ export class IntakeService {
   discard(id: string): IntakeResult<null> {
     const c = this.#store.get(id);
     if (!c) return { ok: false, code: "not_found", message: "That conversation does not exist." };
-    if (c.mandateId) return { ok: false, code: "has_mandate", message: "Delete the mandate instead." };
+    if (c.mandateId) return { ok: false, code: "has_mandate", message: "Delete the deal instead." };
     this.#store.delete(id);
     return { ok: true, value: null };
   }

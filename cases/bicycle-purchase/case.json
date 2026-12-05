@@ -10,7 +10,7 @@
     "offer": {
       "file": "mandates/offer.confirmed.json",
       "description": "Firefox Meteor 700c, offering ₹15,000, maximum ₹17,000, collects anywhere in Bangalore.",
-      "label": "Bicycle purchase (library mandate)"
+      "label": "Demo: buying a bicycle"
     }
   }
 }

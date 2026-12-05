@@ -198,3 +198,50 @@ export const SignOutIcon = (p: SVGProps<SVGSVGElement>) => (
     <path d="M6 12h10" />
   </svg>
 );
+/** A deal: a folder of terms. */
+export const DealIcon = (p: SVGProps<SVGSVGElement>) => (
+  <svg {...base(p)}>
+    <rect x="3.5" y="7" width="17" height="12.5" rx="2" />
+    <path d="M9 7V5.5A1.5 1.5 0 0 1 10.5 4h3A1.5 1.5 0 0 1 15 5.5V7" />
+    <path d="M3.5 12.5h17" />
+  </svg>
+);
+/** Negotiations: two speech bubbles. */
+export const ChatsIcon = (p: SVGProps<SVGSVGElement>) => (
+  <svg {...base(p)}>
+    <path d="M15 9.5a5.5 5.5 0 0 1-8.2 4.8L4 15l.8-2.6A5.5 5.5 0 1 1 15 9.5Z" />
+    <path d="M17.6 9.4A5 5 0 0 1 19.4 17l.6 2.4-2.5-.7a5 5 0 0 1-6.3-1.9" />
+  </svg>
+);
+export const UsersIcon = (p: SVGProps<SVGSVGElement>) => (
+  <svg {...base(p)}>
+    <circle cx="9" cy="8.5" r="3.5" />
+    <path d="M3 19.5a6 6 0 0 1 12 0" />
+    <path d="M15.5 5.2a3.5 3.5 0 0 1 0 6.6" />
+    <path d="M17.5 14.2a6 6 0 0 1 3.5 5.3" />
+  </svg>
+);
+export const ChartIcon = (p: SVGProps<SVGSVGElement>) => (
+  <svg {...base(p)}>
+    <path d="M4 4v16h16" />
+    <path d="M8 16v-4" />
+    <path d="M12 16V8" />
+    <path d="M16 16v-6" />
+  </svg>
+);
+export const InboxIcon = (p: SVGProps<SVGSVGElement>) => (
+  <svg {...base(p)}>
+    <path d="M4 13.5 6.3 5.6A2 2 0 0 1 8.2 4h7.6a2 2 0 0 1 1.9 1.6L20 13.5" />
+    <path d="M4 13.5V18a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4.5h-4.5l-1 2h-5l-1-2Z" />
+  </svg>
+);
+export const ListIcon = (p: SVGProps<SVGSVGElement>) => (
+  <svg {...base(p)}>
+    <path d="M9 6h11" />
+    <path d="M9 12h11" />
+    <path d="M9 18h11" />
+    <path d="m3.5 6 1 1 2-2" />
+    <path d="m3.5 12 1 1 2-2" />
+    <path d="m3.5 18 1 1 2-2" />
+  </svg>
+);

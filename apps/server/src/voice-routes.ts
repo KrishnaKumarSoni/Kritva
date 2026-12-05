@@ -41,7 +41,7 @@ export function resolveListing(listings: ListingConfig[], library: MandateLibrar
   const detail = library?.get(listing.libraryId) ?? null;
   if (detail && !detail.deleted && detail.state !== "live" && detail.state !== "draft") return fail(409, "listing_paused", `The seller has ${detail.state === "paused" ? "paused" : "closed"} this listing. No call was started.`);
   const active = library?.active(listing.libraryId) ?? null;
-  if (!active) return fail(409, "mandate_missing", "This listing isn't set up yet: the seller's mandate is missing or not confirmed. No call was started.");
+  if (!active) return fail(409, "mandate_missing", "This listing isn't set up yet: its deal is missing or not live. No call was started.");
   return { listing, active };
 }
 

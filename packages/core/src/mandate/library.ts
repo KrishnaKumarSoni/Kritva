@@ -210,7 +210,7 @@ export class MandateLibrary {
    */
   setLifecycle(mandateId: string, action: LifecycleAction): LibraryResult<LibraryDetail> {
     const d = this.get(mandateId);
-    if (!d || d.deleted) return { ok: false, code: "not_found", message: "That mandate does not exist." };
+    if (!d || d.deleted) return { ok: false, code: "not_found", message: "That deal does not exist." };
     const allowed: Record<LifecycleAction, MandateState[]> = {
       paused: ["live"],
       resumed: ["paused"],
@@ -218,7 +218,7 @@ export class MandateLibrary {
       reopened: ["closed"],
       deleted: ["draft", "live", "paused", "closed"],
     };
-    if (!allowed[action].includes(d.state)) return { ok: false, code: "invalid_state", message: d.state === "draft" ? "Make this mandate live first." : `This mandate is already ${d.state}.` };
+    if (!allowed[action].includes(d.state)) return { ok: false, code: "invalid_state", message: d.state === "draft" ? "Make this deal live first." : `This deal is already ${d.state}.` };
     this.#backend.transaction(() => {
       this.#backend.insertLifecycle({ id: `llc_${randomUUID()}`, mandateId, kind: action, createdAt: this.#now().toISOString() });
       // A deleted mandate gives its listing code back; it is reused only after all others.
@@ -322,7 +322,7 @@ export class MandateLibrary {
   /** Adds someone to the list, up to `max` entries (the deployment's counterparty cap). */
   addCounterparty(mandateId: string, input: { name: string; phone?: string | null; note?: string | null }, max: number): LibraryResult<CounterpartyEntry> {
     const d = this.get(mandateId);
-    if (!d || d.deleted) return { ok: false, code: "not_found", message: "That mandate does not exist." };
+    if (!d || d.deleted) return { ok: false, code: "not_found", message: "That deal does not exist." };
     const entry = cleanEntry(input);
     if (!entry) return { ok: false, code: "invalid_input", message: "Give each counterparty a name (up to 100 characters)." };
     if (this.counterparties(mandateId).length >= max) return { ok: false, code: "full", message: `You can list up to ${max} counterparties for one mandate.` };
@@ -394,7 +394,7 @@ export class MandateLibrary {
   /** Maps edited text into the next draft version. The active revision is unchanged until confirmed. */
   async remap(mandateId: string, input: LibraryInput): Promise<LibraryResult<LibraryDetail>> {
     const m = this.#backend.getMandate(mandateId);
-    if (!m) return { ok: false, code: "not_found", message: "That mandate does not exist." };
+    if (!m) return { ok: false, code: "not_found", message: "That deal does not exist." };
     const cleaned = clean(input);
     if (!cleaned.ok) return cleaned;
     const mapped = await this.#map(m.caseId, cleaned.value);
@@ -424,7 +424,7 @@ export class MandateLibrary {
   /** Only the principal's control calls this, for the exact version and content the principal reviewed. */
   confirm(mandateId: string, input: { versionId: string; draftHash: string; acknowledgedIssueIds: string[] }): LibraryResult<{ detail: LibraryDetail; revision: number; mandate: ConfirmedMandate }> {
     const detail = this.get(mandateId);
-    if (!detail || !detail.latest) return { ok: false, code: "not_found", message: "That mandate does not exist." };
+    if (!detail || !detail.latest) return { ok: false, code: "not_found", message: "That deal does not exist." };
     if (detail.latest.versionId !== input.versionId || detail.latest.status !== "draft") return { ok: false, code: "stale_draft", message: "This draft is not the latest open draft. Review the latest version before confirming." };
     if (detail.latest.draftHash !== input.draftHash) return { ok: false, code: "changed_draft", message: "The draft changed after you reviewed it. Review it again before confirming." };
     if (detail.latest.blockers.length > 0) return { ok: false, code: "blocked", message: detail.latest.blockers.join(" ") };

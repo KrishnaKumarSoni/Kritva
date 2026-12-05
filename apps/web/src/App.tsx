@@ -1,39 +1,55 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
 import { motion, useReducedMotion } from "motion/react";
-import { api, ApiError, type BuyerView, type Decision, type MandateOption, type NegotiationLogRow, type OperatorView, type TermValue } from "./api.ts";
+import { api, ApiError, type BuyerView, type Decision, type LibrarySummary, type MandateOption, type NegotiationLogRow, type OperatorView, type TermValue } from "./api.ts";
 import { NegotiationLog, howOf, whoOf } from "./NegotiationLog.tsx";
 import { Chat } from "./Chat.tsx";
 import { InsightsPanel } from "./InsightsPanel.tsx";
-import { MandatesPage } from "./MandatesPage.tsx";
-import { BoardPage } from "./BoardPage.tsx";
-import { AdminPage } from "./AdminPage.tsx";
+import { DealsPage } from "./DealsPage.tsx";
+import { DealPage, type DealTab, type DealTarget } from "./DealPage.tsx";
+import { PageHeader } from "./PageHeader.tsx";
 import { Stage, type StageMode } from "./Stage.tsx";
-import { Menu } from "./Menu.tsx";
-import { SignOutIcon } from "./icons.tsx";
+import { Menu, type MenuItem } from "./Menu.tsx";
+import { ChatsIcon, DealIcon, ShieldIcon, SignOutIcon } from "./icons.tsx";
+import "./console.css";
 
 const POLL_MS = 2500;
+const SIDEBAR_POLL_MS = 10_000;
 
 function sessionFromHash(): string | null {
   const match = /(?:^|[#&])session=([\w-]+)/.exec(window.location.hash);
   return match?.[1] ?? null;
 }
 
-type View = "deals" | "negotiation" | "instructions" | "admin";
-const NAV: Array<{ view: View; label: string; path: string; adminOnly?: boolean }> = [
-  { view: "deals", label: "Deals", path: "/deals" },
-  { view: "negotiation", label: "Negotiations", path: "/negotiations" },
-  { view: "instructions", label: "Mandates", path: "/mandates" },
-  { view: "admin", label: "Admin", path: "/admin", adminOnly: true },
-];
+/**
+ * The console's pages (docs/Kritva_Console_UX.md). Deals is the one object: its list, one deal (a
+ * saved mandate, or a draft still being set up), and every negotiation across deals.
+ */
+type Route = { page: "deals" } | { page: "deal"; target: DealTarget; tab: DealTab | null } | { page: "negotiations" } | { page: "negotiation"; sessionId: string };
 
-/** Each console page has its own address: /deals, /negotiations (and /negotiations/<id>), /mandates (and /mandates/<id>). */
-function routeFromLocation(): { view: View; sessionId: string | null; mandateId: string | null } {
-  const [first, second] = window.location.pathname.split("/").filter(Boolean);
-  if (first === "deals") return { view: "deals", sessionId: null, mandateId: null };
-  if (first === "admin") return { view: "admin", sessionId: null, mandateId: null };
-  if (first === "mandates") return { view: "instructions", sessionId: null, mandateId: second ?? null };
+function routeFromPath(pathname: string, hash = ""): Route {
+  const [first, second, third] = pathname.split("/").filter(Boolean);
+  if (first === "deals") {
+    if (!second) return { page: "deals" };
+    if (second === "new") return { page: "deal", target: { kind: "new" }, tab: "instructions" };
+    if (second === "drafts" && third) return { page: "deal", target: { kind: "intake", id: third }, tab: "instructions" };
+    return { page: "deal", target: { kind: "mandate", id: second }, tab: third === "instructions" || third === "counterparties" ? third : null };
+  }
+  // Older addresses: /mandates and /mandates/<id> are deals now.
+  if (first === "mandates") return second ? { page: "deal", target: { kind: "mandate", id: second }, tab: "instructions" } : { page: "deals" };
+  if (first === "negotiations") return second ? { page: "negotiation", sessionId: second } : { page: "negotiations" };
   // Older links name the negotiation in the hash (#session=...).
-  return { view: "negotiation", sessionId: (first === "negotiations" ? second : undefined) ?? sessionFromHash(), mandateId: null };
+  const hashed = /(?:^|[#&])session=([\w-]+)/.exec(hash)?.[1];
+  if (hashed) return { page: "negotiation", sessionId: hashed };
+  return { page: "deals" };
+}
+
+function pathOf(r: Route): string {
+  if (r.page === "deals") return "/deals";
+  if (r.page === "negotiations") return "/negotiations";
+  if (r.page === "negotiation") return `/negotiations/${r.sessionId}`;
+  if (r.target.kind === "new") return "/deals/new";
+  if (r.target.kind === "intake") return `/deals/drafts/${r.target.id}`;
+  return `/deals/${r.target.id}${r.tab ? `/${r.tab}` : ""}`;
 }
 
 /** A sign-in link's token works once, so every caller in this page shares the one verification. */
@@ -47,8 +63,8 @@ function verifyOnce(token: string) {
 export function App() {
   // ?view=buyer is the counterparty's own page: the conversation only, nothing private.
   const counterpartyOnly = new URLSearchParams(window.location.search).get("view") === "buyer";
-  const [initialRoute] = useState(() => (counterpartyOnly ? { view: "negotiation" as View, sessionId: sessionFromHash(), mandateId: null } : routeFromLocation()));
-  const [sessionId, setSessionId] = useState<string | null>(initialRoute.sessionId);
+  const [route, setRoute] = useState<Route>(() => (counterpartyOnly ? { page: "negotiations" } : routeFromPath(window.location.pathname, window.location.hash)));
+  const sessionId = counterpartyOnly ? sessionFromHash() : route.page === "negotiation" ? route.sessionId : null;
   const currentSession = useRef(sessionId);
   currentSession.current = sessionId;
   const [access, setAccess] = useState(false);
@@ -68,13 +84,39 @@ export function App() {
   const reported = useRef(new Set<string>());
   const [mandates, setMandates] = useState<MandateOption[]>([]);
   const [mandateId, setMandateId] = useState<string | null>(null);
-  const [view, setView] = useState<View>(initialRoute.view);
   const reducedMotion = useReducedMotion();
-  // The Negotiations page shows the log of every negotiation, or one negotiation opened from it.
-  const [negMode, setNegMode] = useState<"log" | "session">(initialRoute.sessionId ? "session" : "log");
   // What the log knows about the open negotiation: who it is with, and whether it is a test.
   const [openRow, setOpenRow] = useState<NegotiationLogRow | null>(null);
-  const [openMandate, setOpenMandate] = useState<string | null>(initialRoute.mandateId);
+  // The sidebar: live deals for one-click access, and how many negotiations need the principal.
+  const [deals, setDeals] = useState<LibrarySummary[]>([]);
+  const [needsYou, setNeedsYou] = useState(0);
+
+  /** Moves to a page, keeping the address in step (Back and Forward follow). */
+  const navigate = useCallback(
+    (next: Route, replace = false) => {
+      setRoute(next);
+      if (counterpartyOnly) return;
+      const path = pathOf(next);
+      if (window.location.pathname === path && !window.location.hash) return;
+      if (replace) window.history.replaceState(null, "", `${path}${window.location.search}`);
+      else window.history.pushState(null, "", `${path}${window.location.search}`);
+    },
+    [counterpartyOnly],
+  );
+  const go = useCallback((href: string) => navigate(routeFromPath(href)), [navigate]);
+
+  // The first address is tidied once: /signin, /mandates/... and older links move to their page now.
+  useEffect(() => {
+    if (counterpartyOnly) return;
+    window.history.replaceState(null, "", `${pathOf(route)}${window.location.search}`);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => {
+    if (counterpartyOnly) return;
+    const onPop = () => setRoute(routeFromPath(window.location.pathname, window.location.hash));
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, [counterpartyOnly]);
 
   const loadMandates = useCallback(() => {
     if (counterpartyOnly) return;
@@ -90,9 +132,14 @@ export function App() {
         setAccess(false);
         setOperator(null);
         if (e instanceof ApiError && e.status === 401) setAuth({ status: "signed_out", email: null, linkError: null });
-        else setConsoleError(e instanceof ApiError ? e.message : "Unable to load your instructions.");
+        else setConsoleError(e instanceof ApiError ? e.message : "Unable to load your deals.");
       });
   }, [counterpartyOnly]);
+
+  const loadSidebar = useCallback(() => {
+    api.library.list().then(setDeals, () => undefined);
+    api.negotiations().then((rows) => setNeedsYou(rows.filter((r) => r.status === "awaiting_approval").length), () => undefined);
+  }, []);
 
   // Who is signed in: a sign-in link's token is used first (and leaves the address at once); otherwise the cookie decides.
   useEffect(() => {
@@ -124,7 +171,7 @@ export function App() {
   useEffect(() => {
     if (auth.status === "signed_in") void loadMandates();
   }, [auth.status, loadMandates]);
-  // Whether the signed-in person is an admin: the Admin page joins the top bar.
+  // Whether the signed-in person is an admin: "Admin panel" joins the account menu.
   const [admin, setAdmin] = useState(false);
   useEffect(() => {
     if (auth.status !== "signed_in") {
@@ -142,6 +189,14 @@ export function App() {
       cancelled = true;
     };
   }, [auth.status]);
+  useEffect(() => {
+    if (!access) return;
+    loadSidebar();
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") loadSidebar();
+    }, SIDEBAR_POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [access, loadSidebar]);
 
   /** Signing out ends the session and drops the curtain again. */
   const signOut = async () => {
@@ -153,98 +208,72 @@ export function App() {
     setCurtain("dropping");
   };
 
-  // The address follows the page. The counterparty's own page keeps its link (?view=buyer#session=...).
-  const firstSync = useRef(true);
+  // Opening another negotiation starts from a clean panel.
   useEffect(() => {
-    if (counterpartyOnly) {
-      window.history.replaceState(null, "", sessionId ? `${window.location.search}#session=${sessionId}` : window.location.search || window.location.pathname);
-      return;
-    }
-    const path = view === "deals" ? "/deals" : view === "admin" ? "/admin" : view === "instructions" ? (openMandate ? `/mandates/${openMandate}` : "/mandates") : negMode === "session" && sessionId ? `/negotiations/${sessionId}` : "/negotiations";
-    const replace = firstSync.current;
-    firstSync.current = false;
-    if (window.location.pathname === path && !window.location.hash) return;
-    if (replace) window.history.replaceState(null, "", `${path}${window.location.search}`);
-    else window.history.pushState(null, "", `${path}${window.location.search}`);
-  }, [counterpartyOnly, view, negMode, sessionId, openMandate]);
-  // Back and forward move between pages.
-  useEffect(() => {
-    if (counterpartyOnly) return;
-    const onPop = () => {
-      const r = routeFromLocation();
-      setView(r.view);
-      setOpenMandate(r.mandateId);
-      setOpenRow(null);
-      setChat(null);
-      setOperator(null);
-      setSessionId(r.sessionId);
-      setNegMode(r.sessionId ? "session" : "log");
-    };
-    window.addEventListener("popstate", onPop);
-    return () => window.removeEventListener("popstate", onPop);
-  }, [counterpartyOnly]);
-
-  // An opened negotiation the log has not described yet (opened from a board, a mandate or the address): look it up.
-  useEffect(() => {
-    if (!access || !sessionId || negMode !== "session" || openRow?.sessionId === sessionId) return;
-    let cancelled = false;
-    api.negotiations().then((rows) => {
-      if (!cancelled) setOpenRow(rows.find((r) => r.sessionId === sessionId) ?? null);
-    }, () => undefined);
-    return () => { cancelled = true; };
-  }, [access, sessionId, negMode, openRow?.sessionId]);
-
-  /** Opens one negotiation in the Negotiation tab. */
-  const openNegotiation = useCallback((id: string, row: NegotiationLogRow | null = null) => {
     reported.current.clear();
     setChat(null);
     setOperator(null);
     setError(null);
-    setOpenRow(row);
-    setSessionId(id);
-    setNegMode("session");
-    setView("negotiation");
-  }, []);
+    setOpenRow((row) => (row?.sessionId === sessionId ? row : null));
+  }, [sessionId]);
 
-  const backToLog = useCallback(() => {
-    setSessionId(null);
-    setChat(null);
-    setOperator(null);
-    setOpenRow(null);
-    setNegMode("log");
-  }, []);
+  // An opened negotiation the log has not described yet (opened from a deal or the address): look it up.
+  useEffect(() => {
+    if (!access || !sessionId || route.page !== "negotiation" || openRow?.sessionId === sessionId) return;
+    let cancelled = false;
+    api.negotiations().then(
+      (rows) => {
+        if (!cancelled) setOpenRow(rows.find((r) => r.sessionId === sessionId) ?? null);
+      },
+      () => undefined,
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [access, sessionId, route.page, openRow?.sessionId]);
 
-  const refresh = useCallback(async (id: string) => {
-    try {
-      const b = await api.buyerView(id);
-      if (currentSession.current !== id) return;
-      setChat(b);
-      if (access) {
-        const o = await api.operatorView(id);
-        if (currentSession.current === id) setOperator(o);
+  const openNegotiation = useCallback(
+    (id: string, row: NegotiationLogRow | null = null) => {
+      setOpenRow(row);
+      navigate({ page: "negotiation", sessionId: id });
+    },
+    [navigate],
+  );
+
+  const refresh = useCallback(
+    async (id: string) => {
+      try {
+        const b = await api.buyerView(id);
+        if (currentSession.current !== id) return;
+        setChat(b);
+        if (access) {
+          const o = await api.operatorView(id);
+          if (currentSession.current === id) setOperator(o);
+        }
+      } catch (e) {
+        if (currentSession.current !== id) return;
+        if (e instanceof ApiError && e.status === 401 && access) {
+          // The session ended (signed out elsewhere, or expired): back to the sign-in curtain.
+          setAccess(false);
+          setOperator(null);
+          setAuth({ status: "signed_out", email: null, linkError: null });
+          setCurtain("dropping");
+          return;
+        }
+        (access ? setConsoleError : setError)(e instanceof ApiError ? e.message : "Unable to load the negotiation.");
       }
-    } catch (e) {
-      if (currentSession.current !== id) return;
-      if (e instanceof ApiError && e.status === 401 && access) {
-        // The session ended (signed out elsewhere, or expired): back to the sign-in curtain.
-        setAccess(false);
-        setOperator(null);
-        setAuth({ status: "signed_out", email: null, linkError: null });
-        setCurtain("dropping");
-        return;
-      }
-      (access ? setConsoleError : setError)(e instanceof ApiError ? e.message : "Unable to load the negotiation.");
-    }
-  }, [access]);
+    },
+    [access],
+  );
   const refreshCurrent = useCallback(() => {
     if (sessionId) void refresh(sessionId);
   }, [sessionId, refresh]);
 
   useEffect(() => {
     if (!sessionId) return;
-    refresh(sessionId);
+    void refresh(sessionId);
     const timer = window.setInterval(() => {
-      if (document.visibilityState === "visible") refresh(sessionId);
+      if (document.visibilityState === "visible") void refresh(sessionId);
     }, POLL_MS);
     return () => window.clearInterval(timer);
   }, [sessionId, refresh]);
@@ -307,6 +336,7 @@ export function App() {
       await api.decide(sessionId, requestId, decision, request.offerId, request.mandateRevision, extra);
       setConsoleError(null);
       await refresh(sessionId);
+      loadSidebar();
       return true;
     } catch (e) {
       setConsoleError(e instanceof ApiError ? e.message : "Unable to record your decision. Try again.");
@@ -327,20 +357,19 @@ export function App() {
     await refresh(sessionId);
   };
 
-  /** Editing instructions pauses the negotiation first, then opens them. */
+  /** Changing a deal's instructions pauses the negotiation first, then opens them. */
   const editInstructions = async () => {
     if (!sessionId || !operator?.mandateId?.startsWith("library:")) return;
     try {
       if (!operator.state.paused && !["agreed", "no_agreement", "ended"].includes(operator.state.status)) await api.setPaused(sessionId, true);
     } catch (e) {
-      setConsoleError(e instanceof ApiError ? e.message : "Unable to pause before editing instructions.");
+      setConsoleError(e instanceof ApiError ? e.message : "Unable to pause before changing the instructions.");
       return;
     }
-    setOpenMandate(operator.mandateId.slice("library:".length));
-    setView("instructions");
+    navigate({ page: "deal", target: { kind: "mandate", id: operator.mandateId.slice("library:".length) }, tab: "instructions" });
   };
 
-  /** A test: the principal plays the other side, by chat or voice, against the chosen mandate. */
+  /** A test: the principal plays the other side, by chat or voice, against the chosen deal. */
   const newNegotiation = async (chosen: string | null = mandateId) => {
     if (!chosen) return;
     setStarting(true);
@@ -350,133 +379,203 @@ export function App() {
       const now = new Date().toISOString();
       openNegotiation(session.id, { sessionId: session.id, startedAt: now, lastAt: now, mandate: { id: chosen, title }, counterparty: null, origin: "test", channels: [], calls: { count: 0, seconds: 0 }, messages: 0, status: "active", live: false });
     } catch (e) {
-      setConsoleError(e instanceof ApiError ? e.message : "Unable to start a negotiation.");
+      setConsoleError(e instanceof ApiError ? e.message : "Unable to start a test negotiation.");
     } finally {
       setStarting(false);
     }
   };
 
   const stageMode: StageMode = auth.status === "signed_out" ? "signin" : auth.status === "signed_in" && (access || consoleError) ? "lift" : "hold";
+  const curtainEl = curtain !== "gone" && !counterpartyOnly && <Stage key={curtain} mode={stageMode} linkError={auth.linkError} dropIn={curtain === "dropping"} onLifted={() => setCurtain("gone")} />;
+
+  // The counterparty's own page: the conversation only, under the wordmark.
+  if (counterpartyOnly) {
+    return (
+      <div className="app">
+        <header className="topbar">
+          <span className="wordmark" aria-label="Kritva">
+            Kritva<span className="wordmark-dot" aria-hidden="true" />
+          </span>
+        </header>
+        <main className="layout layout-single">
+          <h1 className="visually-hidden">Kritva</h1>
+          <Chat key={sessionId ?? "none"} view={chat} pending={pending} sending={sending} error={error} disclose onSend={(text) => send(text)} onRetry={retry} onDisplayed={onDisplayed} voice={{ sessionId, onTurn: refreshCurrent }} heading={null} readOnly={false} />
+        </main>
+      </div>
+    );
+  }
+
+  const accountItems: MenuItem[] = [
+    ...(admin ? [{ id: "admin", label: "Admin panel", icon: <ShieldIcon />, onSelect: () => window.location.assign("/admin") }] : []),
+    { id: "signout", label: "Sign out", icon: <SignOutIcon />, onSelect: () => void signOut() },
+  ];
+  const liveDeals = deals.filter((d) => d.state === "live").slice(0, 6);
+  const section = route.page === "deal" || route.page === "deals" ? "deals" : "negotiations";
+  const openDealId = route.page === "deal" && route.target.kind === "mandate" ? route.target.id : null;
+  const linkClick = (href: string) => (event: MouseEvent<HTMLAnchorElement>) => {
+    // A modified click opens the page in a new tab, as any link does.
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+    event.preventDefault();
+    go(href);
+  };
 
   return (
-    <div className="app">
-      <header className="topbar">
-        <span className="wordmark" aria-label="Kritva">
-          Kritva<span className="wordmark-dot" aria-hidden="true" />
-        </span>
-        {access && (
-          <nav className="topnav" aria-label="Pages">
-            {NAV.filter((item) => !item.adminOnly || admin || view === item.view).map((item) => (
-              <a
-                key={item.view}
-                href={item.path}
-                className="topnav-item"
-                aria-current={view === item.view ? "page" : undefined}
-                onClick={(event) => {
-                  // A modified click opens the page in a new tab, as any link does.
-                  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
-                  event.preventDefault();
-                  // Negotiations again, from an open negotiation: back to the log.
-                  if (item.view === "negotiation" && view === "negotiation" && negMode === "session") backToLog();
-                  setView(item.view);
-                  if (item.view === "negotiation" || item.view === "deals") loadMandates();
-                  if (item.view !== "negotiation") setOpenMandate(null);
-                }}
-              >
-                {item.label}
-                {/* One underline springs to the current page. */}
-                {view === item.view && <motion.span layoutId="topnav-underline" className="topnav-underline" transition={reducedMotion ? { duration: 0 } : { type: "spring", duration: 0.35, bounce: 0 }} aria-hidden="true" />}
+    <div className="shell">
+      {curtainEl}
+      {access && (
+        <aside className="sidebar">
+          <a className="sidebar-brand" href="/deals" onClick={linkClick("/deals")} aria-label="Kritva, all deals">
+            <span className="wordmark">
+              Kritva<span className="wordmark-dot" aria-hidden="true" />
+            </span>
+          </a>
+          <nav className="sidebar-nav" aria-label="Pages">
+            {(
+              [
+                { id: "deals", label: "Deals", href: "/deals", icon: <DealIcon width={16} height={16} />, badge: null },
+                { id: "negotiations", label: "Negotiations", href: "/negotiations", icon: <ChatsIcon width={16} height={16} />, badge: needsYou > 0 ? needsYou : null },
+              ] as const
+            ).map((item) => (
+              <a key={item.id} className="nav-item" href={item.href} aria-current={section === item.id ? "page" : undefined} onClick={linkClick(item.href)}>
+                {section === item.id && <motion.span layoutId="nav-active" className="nav-active" transition={reducedMotion ? { duration: 0 } : { type: "spring", duration: 0.35, bounce: 0 }} aria-hidden="true" />}
+                <span className="nav-icon">{item.icon}</span>
+                <span className="nav-label">{item.label}</span>
+                {item.badge !== null && (
+                  <span className="nav-badge tabular" aria-label={`${item.badge} need your approval`}>
+                    {item.badge}
+                  </span>
+                )}
               </a>
             ))}
           </nav>
-        )}
-        {/* The top bar is navigation only. Each page carries its own actions, next to what they change; the account sits at the end. */}
-        <div className="topbar-actions">
-          {access && auth.status === "signed_in" && (
-            <Menu
-              label={auth.email ? `Account: ${auth.email}` : "Account"}
-              trigger={<span className="account-avatar" aria-hidden="true">{(auth.email ?? "K").slice(0, 1).toUpperCase()}</span>}
-              header={auth.email ? <span className="account-email">{auth.email}</span> : null}
-              items={[{ id: "signout", label: "Sign out", icon: <SignOutIcon />, onSelect: () => void signOut() }]}
-            />
+          {liveDeals.length > 0 && (
+            <div className="sidebar-group">
+              <p className="sidebar-label" id="live-deals-label">
+                Live deals
+              </p>
+              <ul className="sidebar-list" aria-labelledby="live-deals-label">
+                {liveDeals.map((d) => (
+                  <li key={d.mandateId}>
+                    <a className="nav-sub" href={`/deals/${d.mandateId}`} aria-current={openDealId === d.mandateId ? "page" : undefined} onClick={linkClick(`/deals/${d.mandateId}`)} title={d.title}>
+                      <span className="live-dot" aria-hidden="true" />
+                      <span className="nav-sub-label">{d.title}</span>
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </div>
           )}
-        </div>
-      </header>
-
-      {curtain !== "gone" && !counterpartyOnly && <Stage key={curtain} mode={stageMode} linkError={auth.linkError} dropIn={curtain === "dropping"} onLifted={() => setCurtain("gone")} />}
-      {!counterpartyOnly && !access && auth.status === "signed_in" && consoleError && curtain === "gone" && (
-        <p className="composer-error console-error" role="alert">
-          {consoleError}
-        </p>
+          <div className="sidebar-foot">
+            {auth.status === "signed_in" && (
+              <Menu
+                label={auth.email ? `Account: ${auth.email}` : "Account"}
+                trigger={
+                  <span className="account">
+                    <span className="account-avatar" aria-hidden="true">
+                      {(auth.email ?? "K").slice(0, 1).toUpperCase()}
+                    </span>
+                    <span className="account-name">{auth.email ?? "Account"}</span>
+                  </span>
+                }
+                header={auth.email ? <span className="account-email">{auth.email}</span> : null}
+                items={accountItems}
+              />
+            )}
+          </div>
+        </aside>
       )}
 
-      {access && view === "deals" && (
-        <BoardPage
-          onOpen={(id) => openNegotiation(id)}
-          onManage={(id) => {
-            setOpenMandate(id);
-            setView("instructions");
-          }}
-        />
-      )}
-      {access && view === "admin" && <AdminPage onSignInAgain={() => void signOut()} />}
-      {access && view === "instructions" && (
-        <MandatesPage
-          initialId={openMandate}
-          onUse={(id) => {
-            // "Test it" on a mandate: start a test negotiation with it straight away.
-            setMandateId(id);
-            void newNegotiation(id);
-          }}
-          onOpenNegotiation={(id) => openNegotiation(id)}
-        />
-      )}
-      {access && view === "negotiation" && negMode === "log" && (
-        <NegotiationLog
-          onOpen={(row) => openNegotiation(row.sessionId, row)}
-          test={{ mandates: mandates.map((m) => ({ value: m.id, label: m.title, description: m.description })), mandateId, onChoose: setMandateId, onStart: () => void newNegotiation(), starting }}
-        />
-      )}
-      <main className={access ? "layout" : "layout layout-single"} hidden={(!access && !counterpartyOnly) || (access && (view !== "negotiation" || negMode !== "session"))}>
-        <h1 className="visually-hidden">Kritva</h1>
-        <Chat
-          key={sessionId ?? "none"}
-          view={chat}
-          pending={pending}
-          sending={sending}
-          error={error}
-          disclose={!access}
-          onSend={(text) => send(text)}
-          onRetry={retry}
-          onDisplayed={onDisplayed}
-          voice={{ sessionId, onTurn: refreshCurrent }}
-          heading={access ? conversationHeading(openRow, chat, backToLog) : null}
-          // A real negotiation is watched, never joined: only a test lets the principal play the other side.
-          readOnly={access && (openRow ? openRow.origin !== "test" : true)}
-        />
-        {access && (
-          <div className="side">
-            {consoleError && <p className="composer-error" role="alert">{consoleError}</p>}
-            <InsightsPanel
-              view={operator}
-              responding={responding}
-              sessionId={sessionId}
-              onDecide={decide}
-              onPause={setPaused}
-              onEditInstructions={operator?.mandateId?.startsWith("library:") ? editInstructions : null}
+      <div className="shell-main">
+        {!access && auth.status === "signed_in" && consoleError && curtain === "gone" && (
+          <p className="composer-error console-error" role="alert">
+            {consoleError}
+          </p>
+        )}
+
+        {access && route.page === "deals" && <DealsPage onOpen={go} onNew={() => navigate({ page: "deal", target: { kind: "new" }, tab: "instructions" })} />}
+
+        {access && route.page === "deal" && (
+          <DealPage
+            target={route.target}
+            tab={route.tab}
+            onNavigate={(target, tab, replace) => navigate({ page: "deal", target, tab }, replace)}
+            onLeave={() => navigate({ page: "deals" })}
+            onOpenNegotiation={(id) => openNegotiation(id)}
+            onTest={(id) => {
+              setMandateId(id);
+              void newNegotiation(id);
+            }}
+            testing={starting}
+            onChanged={() => {
+              loadSidebar();
+              void loadMandates();
+            }}
+          />
+        )}
+
+        {access && route.page === "negotiations" && (
+          <NegotiationLog
+            onOpen={(row) => openNegotiation(row.sessionId, row)}
+            test={{ mandates: mandates.map((m) => ({ value: m.id, label: m.title, description: m.description })), mandateId, onChoose: setMandateId, onStart: () => void newNegotiation(), starting }}
+          />
+        )}
+
+        {access && route.page === "negotiation" && (
+          <div className="page page-session">
+            <PageHeader
+              crumbs={[{ label: "Negotiations", href: "/negotiations" }]}
+              onCrumb={go}
+              title={openRow ? (openRow.origin === "test" ? "Test negotiation" : whoOf(openRow)) : "Negotiation"}
+              meta={
+                openRow && (
+                  <>
+                    <span className="page-meta-item">{howOf(openRow)}</span>
+                    {openRow.mandate.id ? (
+                      <a className="page-meta-link" href={`/deals/${openRow.mandate.id}`} onClick={linkClick(`/deals/${openRow.mandate.id}`)}>
+                        {openRow.mandate.title}
+                      </a>
+                    ) : (
+                      <span className="page-meta-item">{openRow.mandate.title}</span>
+                    )}
+                  </>
+                )
+              }
             />
+            {consoleError && (
+              <p className="page-error composer-error" role="alert">
+                {consoleError}
+              </p>
+            )}
+            <main className="layout session-layout" aria-label="Negotiation">
+              <Chat
+                key={sessionId ?? "none"}
+                view={chat}
+                pending={pending}
+                sending={sending}
+                error={error}
+                onSend={(text) => send(text)}
+                onRetry={retry}
+                onDisplayed={onDisplayed}
+                voice={{ sessionId, onTurn: refreshCurrent }}
+                heading={conversationHeading(openRow, chat)}
+                // A real negotiation is watched, never joined: only a test lets the principal play the other side.
+                readOnly={openRow ? openRow.origin !== "test" : true}
+              />
+              <div className="side">
+                <InsightsPanel view={operator} responding={responding} sessionId={sessionId} onDecide={decide} onPause={setPaused} onEditInstructions={operator?.mandateId?.startsWith("library:") ? editInstructions : null} />
+              </div>
+            </main>
           </div>
         )}
-      </main>
+      </div>
     </div>
   );
 }
 
-/** The conversation panel's title and line in the console: who it is with and how it came in, or a test. */
-function conversationHeading(row: NegotiationLogRow | null, chat: BuyerView | null, onBack: () => void): { title: string; subtitle: string; onBack: () => void } {
+/** The conversation panel's title and line in the console: who it is with, or a test and who plays whom. */
+function conversationHeading(row: NegotiationLogRow | null, chat: BuyerView | null): { title: string; subtitle: string; onBack: null } {
   const roles = chat?.roles ?? { principal: "principal", counterparty: "other party" };
-  if (!row) return { title: "Conversation", subtitle: "Loading…", onBack };
-  if (row.origin === "test") return { title: "Test negotiation", subtitle: `You play the ${roles.counterparty}. Kritva replies for you. ${row.mandate.title}.`, onBack };
-  return { title: whoOf(row), subtitle: `${howOf(row)} · ${row.mandate.title}`, onBack };
+  if (!row) return { title: "Conversation", subtitle: "Loading…", onBack: null };
+  if (row.origin === "test") return { title: "Conversation", subtitle: `You play the ${roles.counterparty}. Kritva replies for you.`, onBack: null };
+  return { title: "Conversation", subtitle: `What Kritva and ${whoOf(row)} said, as it happened.`, onBack: null };
 }
-

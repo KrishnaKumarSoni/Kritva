@@ -142,7 +142,7 @@ describe("Epic 11, Story 2: review and confirm permissions", () => {
     expect(confirmed.json.active.revision).toBe(1);
     const options = (await call("GET", "/api/operator/mandates")).json;
     const saved = options.find((o: any) => o.id === `library:${m.mandateId}`);
-    expect(saved.description).toBe("Saved mandate, revision 1");
+    expect(saved.description).toBe("Your live deal, version 1");
     const session = (await call("POST", "/api/operator/sessions", { mandateId: saved.id })).json.session;
     const buyer = await call("GET", `/api/buyer/sessions/${session.id}`);
     expect(JSON.stringify(buyer.json)).not.toContain("18,000");

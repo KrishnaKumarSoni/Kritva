@@ -1,15 +1,12 @@
 /**
- * The admin page (/admin): who can use Kritva, how they use it, and who is asking for access.
- * Only admins see it (KRITVA_ADMIN_EMAILS, signed in with an emailed link; apps/server/src/admin.ts).
- *
- * One orange action per view: "Give access" in the page header. Rows carry quieter actions.
+ * The admin panel's pieces (AdminApp.tsx holds the shell): totals, the usage chart, access requests
+ * and the people with access. Only admins see them (KRITVA_ADMIN_EMAILS, signed in with an emailed
+ * link; apps/server/src/admin.ts).
  */
-import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { motion, useReducedMotion } from "motion/react";
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { adminApi, ApiError, type AdminOverview, type AdminPerson, type AdminRequest } from "./api.ts";
-import { CheckIcon, PlusIcon } from "./icons.tsx";
 
-const REFRESH_MS = 30_000;
 const spring = { type: "spring", duration: 0.35, bounce: 0 } as const;
 
 type Metric = "signIns" | "visits" | "negotiations";
@@ -23,7 +20,7 @@ const dayLabel = (day: string) => new Date(`${day}T00:00:00Z`).toLocaleDateStrin
 const plural = (n: number, [one, many]: [string, string]) => `${n.toLocaleString("en-IN")} ${n === 1 ? one : many}`;
 
 /** "Just now", "12 min ago", "3 h ago", "Yesterday", or a date. */
-function ago(ms: number | null): string {
+export function ago(ms: number | null): string {
   if (!ms) return "Never";
   const s = Math.max(0, Date.now() - ms) / 1000;
   if (s < 60) return "Just now";
@@ -33,113 +30,9 @@ function ago(ms: number | null): string {
   return new Date(ms).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
 }
 
-export function AdminPage({ onSignInAgain }: { onSignInAgain: () => void }) {
-  const [data, setData] = useState<AdminOverview | null>(null);
-  const [failure, setFailure] = useState<{ code: string | null; message: string } | null>(null);
-  const [giving, setGiving] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
-
-  const load = useCallback(() => {
-    adminApi.overview().then(
-      (o) => {
-        setData(o);
-        setFailure(null);
-      },
-      (e: unknown) => setFailure(e instanceof ApiError ? { code: e.code, message: e.message } : { code: null, message: "Unable to load the admin page. Try again." }),
-    );
-  }, []);
-
-  useEffect(() => {
-    load();
-    const t = window.setInterval(() => {
-      if (document.visibilityState === "visible") load();
-    }, REFRESH_MS);
-    return () => window.clearInterval(t);
-  }, [load]);
-
-  // A status message stays a few seconds, then clears; the region itself stays for screen readers.
-  useEffect(() => {
-    if (!notice) return;
-    const t = window.setTimeout(() => setNotice(null), 6000);
-    return () => window.clearTimeout(t);
-  }, [notice]);
-
-  const afterGive = (r: { email: string; already: boolean; invited: boolean }) => {
-    setNotice(r.already ? `${r.email} already had access.` : r.invited ? `Access given to ${r.email}. Kritva emailed them where to sign in.` : `Access given to ${r.email}.`);
-    load();
-  };
-
-  if (failure && !data) {
-    return (
-      <main className="admin-page">
-        <section className="panel admin-blocked" aria-labelledby="admin-blocked-title">
-          <h1 id="admin-blocked-title" className="panel-title">
-            {failure.code === "admin_needs_link" ? "Sign in again to use admin" : failure.code === "not_admin" ? "Only an admin can open this page" : "Unable to load the admin page"}
-          </h1>
-          <p className="panel-subtitle">{failure.code === "admin_needs_link" ? "Admin needs a sign-in with an emailed link, not the shared passkey. Sign out, then sign in with your email." : failure.message}</p>
-          {failure.code === "admin_needs_link" ? (
-            <button type="button" className="button button-neutral" onClick={onSignInAgain}>
-              Sign out and sign in again
-            </button>
-          ) : failure.code !== "not_admin" ? (
-            <button type="button" className="button button-secondary" onClick={load}>
-              Try again
-            </button>
-          ) : null}
-        </section>
-      </main>
-    );
-  }
-
-  return (
-    <main className="admin-page">
-      <header className="admin-header">
-        <div className="board-heading">
-          <h1 className="board-title">Admin</h1>
-          <p className="board-counters">Who can use Kritva, how they use it, and who is asking for access.</p>
-        </div>
-        {!giving && (
-          <div className="board-actions">
-            <button type="button" className="button button-accent" onClick={() => setGiving(true)}>
-              <PlusIcon width={14} height={14} /> Give access
-            </button>
-          </div>
-        )}
-      </header>
-
-      <p className="admin-notice" role="status" aria-live="polite">
-        {notice && (
-          <span className="admin-notice-text">
-            <CheckIcon width={14} height={14} /> {notice}
-          </span>
-        )}
-      </p>
-
-      <AnimatePresence initial={false}>
-        {giving && <GiveAccess key="give" onDone={(r) => { setGiving(false); afterGive(r); }} onCancel={() => setGiving(false)} />}
-      </AnimatePresence>
-
-      {!data ? (
-        <section className="panel admin-loading" aria-busy="true">
-          <span className="spinner" aria-hidden="true" /> Loading usage…
-        </section>
-      ) : (
-        <>
-          <Stats data={data} />
-          <UsageChart days={data.days} />
-          <div className="admin-grid">
-            <Requests requests={data.requests} onGiven={afterGive} onChanged={load} />
-            <People people={data.people} me={data.me} onChanged={(message) => { setNotice(message); load(); }} />
-          </div>
-        </>
-      )}
-    </main>
-  );
-}
-
 /* ---------- Give access ---------- */
 
-function GiveAccess({ onDone, onCancel }: { onDone: (r: { email: string; already: boolean; invited: boolean }) => void; onCancel: () => void }) {
+export function GiveAccess({ onDone, onCancel }: { onDone: (r: { email: string; already: boolean; invited: boolean }) => void; onCancel: () => void }) {
   const reduced = useReducedMotion();
   const [email, setEmail] = useState("");
   const [invite, setInvite] = useState(true);
@@ -227,7 +120,7 @@ function GiveAccess({ onDone, onCancel }: { onDone: (r: { email: string; already
 
 /* ---------- Totals ---------- */
 
-function Stats({ data }: { data: AdminOverview }) {
+export function Stats({ data }: { data: AdminOverview }) {
   const t = data.totals;
   const tiles = [
     { label: "People with access", value: t.people, note: `${t.active7} active in the last 7 days` },
@@ -251,7 +144,7 @@ function Stats({ data }: { data: AdminOverview }) {
 
 /* ---------- Usage chart: one series at a time, a column per day ---------- */
 
-function UsageChart({ days }: { days: AdminOverview["days"] }) {
+export function UsageChart({ days }: { days: AdminOverview["days"] }) {
   const [metric, setMetric] = useState<Metric>("signIns");
   const [active, setActive] = useState<number | null>(null);
   const groupId = useId();
@@ -350,7 +243,7 @@ function UsageChart({ days }: { days: AdminOverview["days"] }) {
 
 /* ---------- Access requests ---------- */
 
-function Requests({ requests, onGiven, onChanged }: { requests: AdminRequest[]; onGiven: (r: { email: string; already: boolean; invited: boolean }) => void; onChanged: () => void }) {
+export function Requests({ requests, onGiven, onChanged }: { requests: AdminRequest[]; onGiven: (r: { email: string; already: boolean; invited: boolean }) => void; onChanged: () => void }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const waiting = requests.filter((r) => r.status === "pending");
@@ -436,7 +329,7 @@ function Requests({ requests, onGiven, onChanged }: { requests: AdminRequest[]; 
 
 /* ---------- People with access ---------- */
 
-function People({ people, me, onChanged }: { people: AdminPerson[]; me: string | null; onChanged: (message: string) => void }) {
+export function People({ people, me, onChanged }: { people: AdminPerson[]; me: string | null; onChanged: (message: string) => void }) {
   const [confirming, setConfirming] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);

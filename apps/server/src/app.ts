@@ -238,7 +238,7 @@ export function createApp(deps: AppDeps): Hono {
       ...(deps.library?.list() ?? [])
         // Only live mandates start negotiations; paused, closed and draft ones stay in the library.
         .filter((m) => m.activeRevision !== null && m.state === "live")
-        .map((m) => ({ id: `library:${m.mandateId}`, title: m.title, description: `Saved mandate, revision ${m.activeRevision}`, caseId: m.caseId, confirmedAt: deps.library!.get(m.mandateId)!.active!.confirmedAt })),
+        .map((m) => ({ id: `library:${m.mandateId}`, title: m.title, description: `Your live deal, version ${m.activeRevision}`, caseId: m.caseId, confirmedAt: deps.library!.get(m.mandateId)!.active!.confirmedAt })),
     ]),
   );
 
@@ -253,15 +253,15 @@ export function createApp(deps: AppDeps): Hono {
       const libraryId = body.mandateId.slice("library:".length);
       const detail = deps.library?.get(libraryId) ?? null;
       const active = detail && !detail.deleted ? (deps.library?.active(libraryId) ?? null) : null;
-      if (!active) return c.json({ error: "not_confirmed", message: "Make this mandate live before starting a negotiation with it." }, 409);
-      if (detail!.state !== "live") return c.json({ error: "not_live", message: `This mandate is ${detail!.state}. ${detail!.state === "paused" ? "Resume" : "Reopen"} it to start a negotiation.` }, 409);
+      if (!active) return c.json({ error: "not_confirmed", message: "Make this deal live before starting a negotiation with it." }, 409);
+      if (detail!.state !== "live") return c.json({ error: "not_live", message: `This deal is ${detail!.state}. ${detail!.state === "paused" ? "Resume" : "Reopen"} it to start a negotiation.` }, 409);
       const r = await startNegotiation(deps.groups ?? null, record, { mandate: active.mandate, source: { mandateId: libraryId, revision: active.revision }, via: "console", previousSessionId: body.previousSessionId ?? null });
       if (!r.ok) return c.json({ error: r.error, message: r.message }, r.status);
       const session = await record.getSession(r.sessionId);
       return c.json({ session, state: operatorState(await engine.state(r.sessionId), locale) }, 201);
     } else {
       const entry = body.mandateId === undefined ? mandates[0] : mandates.find((m) => m.id === body.mandateId);
-      if (!entry) return c.json({ error: "no_mandate", message: "No confirmed mandate is available." }, 400);
+      if (!entry) return c.json({ error: "no_mandate", message: "No live deal is available." }, 400);
       started = await record.startSession({ mandate: entry.mandate, previousSessionId: body.previousSessionId ?? null });
     }
     if (!started.ok) return c.json({ error: started.error.code, message: started.error.message }, 400);
@@ -360,7 +360,7 @@ export function createApp(deps: AppDeps): Hono {
     const instructions = typeof body.instructions === "string" ? body.instructions.trim() : "";
     if (instructions.length === 0 || instructions.length > 5_000) return c.json({ error: "invalid_instructions", message: "Write your instructions (up to 5,000 characters)." }, 400);
     const result = await revisions.propose({ sessionId: c.req.param("id"), instructions });
-    if (!result.ok) return c.json({ error: result.error.code, message: "The instructions could not be turned into a draft. Your current mandate is unchanged." }, 422);
+    if (!result.ok) return c.json({ error: result.error.code, message: "The instructions could not be turned into a draft. Your live instructions are unchanged." }, 422);
     return c.json({ draft: draftView(result.draft, locale) }, 201);
   });
 

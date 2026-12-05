@@ -10,7 +10,7 @@
     "listing": {
       "file": "mandates/listing.confirmed.json",
       "description": "Firefox Meteor 700c, asking ₹20,000, minimum ₹18,000, pickup in Indiranagar.",
-      "label": "Bicycle (intake mandate)"
+      "label": "Demo: selling a bicycle"
     }
   }
 }

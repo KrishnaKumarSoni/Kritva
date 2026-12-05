@@ -223,7 +223,7 @@ export function registerGroupRoutes(app: Hono, deps: GroupRouteDeps): void {
     const detail = found(id);
     if (!detail) return c.json({ error: "not_found" }, 404);
     const active = library.active(id);
-    if (!active || detail.state !== "live") return c.json({ error: "not_live", message: "Make this mandate live before starting negotiations." }, 409);
+    if (!active || detail.state !== "live") return c.json({ error: "not_live", message: "Make this deal live before starting negotiations." }, 409);
     if (groups.latestFor(id)?.concluded) return c.json({ error: "deal_concluded", message: "This deal is already agreed." }, 409);
     const result = await oneAtATime(id, async () => {
       const plan = await campaignPlan(id);
@@ -265,7 +265,7 @@ export function registerGroupRoutes(app: Hono, deps: GroupRouteDeps): void {
         // Each counterparty is negotiated with once: a finished negotiation isn't started over.
         if (groups.latestFor(id)?.members.some((m) => m.entryId === entry.id)) return { status: 409, json: { error: "already_negotiated", message: `Kritva has already negotiated with ${entry.name} for this deal.` } };
         const active = library.active(id);
-        if (!active || found(id)?.state !== "live") return { status: 409, json: { error: "not_live", message: "Make this mandate live before calling." } };
+        if (!active || found(id)?.state !== "live") return { status: 409, json: { error: "not_live", message: "Make this deal live before calling." } };
         const r = await startNegotiation(groups, record, { mandate: active.mandate, source: { mandateId: id, revision: active.revision }, entryId: entry.id, via: "phone" });
         if (!r.ok) return { status: r.status, json: { error: r.error, message: r.message } };
         sessionId = r.sessionId;

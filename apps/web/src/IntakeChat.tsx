@@ -23,7 +23,10 @@ interface Props {
   onChange: (view: IntakeView) => void;
   /** After a mandate is created or goes live, so the list can refresh. */
   onSaved: () => void;
-  onUse: (mandateOptionId: string) => void;
+  /** Starts a test negotiation with this deal (shown in the chat's own header when not embedded). */
+  onUse?: (mandateOptionId: string) => void;
+  /** Inside the deal page, which already shows the title, state, listing code and actions. */
+  embedded?: boolean;
 }
 
 type Phase = "idle" | "sending" | "preparing" | "going-live";
@@ -32,7 +35,7 @@ interface Attachment {
   url: string;
 }
 
-export function IntakeChat({ view, examples, line = null, onChange, onSaved, onUse }: Props) {
+export function IntakeChat({ view, examples, line = null, onChange, onSaved, onUse, embedded = false }: Props) {
   const [text, setText] = useState("");
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [pending, setPending] = useState<{ text: string; images: string[] } | null>(null);
@@ -174,6 +177,11 @@ export function IntakeChat({ view, examples, line = null, onChange, onSaved, onU
       }}
       onDrop={onDrop}
     >
+      {embedded ? (
+        <h2 className="visually-hidden" id="intake-title">
+          Instructions for {view.title}
+        </h2>
+      ) : (
       <header className="panel-header intake-header">
         <div className="intake-heading">
           <h2 className="panel-title" id="intake-title" title={view.title}>
@@ -181,15 +189,16 @@ export function IntakeChat({ view, examples, line = null, onChange, onSaved, onU
           </h2>
           <StateChip state={view.state === "new" && hasUserMessage ? "draft" : view.state} />
         </div>
-        {view.state === "live" && view.mandateId && (
-          <button type="button" className="button button-secondary button-small" onClick={() => onUse(`library:${view.mandateId}`)} title="Start a test negotiation with this mandate">
+        {view.state === "live" && view.mandateId && onUse && (
+          <button type="button" className="button button-secondary button-small" onClick={() => onUse(`library:${view.mandateId}`)} title="Start a test negotiation with this deal">
             <BeakerIcon />
             Test it
           </button>
         )}
       </header>
+      )}
 
-      {view.mandate?.listingCode && view.state !== "new" && view.state !== "draft" && <ListingCode code={view.mandate.listingCode} line={line} state={view.state} />}
+      {!embedded && view.mandate?.listingCode && view.state !== "new" && view.state !== "draft" && <ListingCode code={view.mandate.listingCode} line={line} state={view.state} />}
 
       <Progress view={view} settled={settled} />
 
@@ -209,7 +218,7 @@ export function IntakeChat({ view, examples, line = null, onChange, onSaved, onU
               {m.card?.kind === "live" && (
                 <span className="live-pill">
                   <span className="live-dot" aria-hidden="true" />
-                  Live · revision {m.card.revision}
+                  Live, version {m.card.revision}
                 </span>
               )}
             </motion.div>
@@ -289,7 +298,7 @@ export function IntakeChat({ view, examples, line = null, onChange, onSaved, onU
             ref={inputRef}
             rows={1}
             value={text}
-            placeholder={dragging ? "Drop the picture here" : hasUserMessage ? "Reply to Kritva" : "What would you like Kritva to negotiate?"}
+            placeholder={dragging ? "Drop the picture here" : view.mandateId && !hasUserMessage ? "Tell Kritva what to change" : hasUserMessage ? "Reply to Kritva" : "What are you buying or selling?"}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={onKeyDown}
             onPaste={onPaste}
@@ -348,7 +357,7 @@ function MessageBody({ message, pending = false }: { message: IntakeMessageView;
  * The listing code: the four digits a caller gives on Kritva's shared phone line so the call reaches
  * this mandate. "Copy for your ad" copies the line to paste next to the listing.
  */
-function ListingCode({ code, line, state }: { code: string; line: PhoneLine | null; state: IntakeView["state"] }) {
+export function ListingCode({ code, line, state }: { code: string; line: PhoneLine | null; state: IntakeView["state"] }) {
   const [copied, setCopied] = useState(false);
   const number = lineNumberFor(line);
   const ad = adLine(code, line);
@@ -406,7 +415,7 @@ function Progress({ view, settled }: { view: IntakeView; settled: boolean }) {
   const done = required.filter((c) => c.status !== "missing").length;
   const next = required.find((c) => c.status === "missing");
   const label = settled
-    ? { live: "Live and in use", paused: "Paused. Resume it from the list to use it again.", closed: "Closed. Reopen it from the list to use it again." }[view.state as "live" | "paused" | "closed"]
+    ? { live: "Live and in use", paused: "Paused. Resume it from the deal menu to use it again.", closed: "Closed. Reopen it from the deal menu to use it again." }[view.state as "live" | "paused" | "closed"]
     : view.progress >= 1
       ? "Ready to go live"
       : next
@@ -440,7 +449,7 @@ function LiveSettingsCard({ view }: { view: IntakeView }) {
       <div className="ready-card-head">
         <span className="ready-card-eyebrow live-eyebrow">
           <span className="live-dot" aria-hidden="true" />
-          Live settings · revision {active.revision}
+          Live settings, version {active.revision}
         </span>
         <h3 className="ready-card-title">{view.title}</h3>
         <p className="ready-card-sub">
@@ -496,7 +505,7 @@ function ReadyCard({ card, view, busy, going, onGoLive }: { card: Extract<NonNul
       ) : (
         <p className="ready-card-settled">
           <CheckIcon width={14} height={14} />
-          {version?.status === "confirmed" ? `Went live as revision ${version.revision}` : "Replaced by a newer version"}
+          {version?.status === "confirmed" ? `Went live as version ${version.revision}` : "Replaced by a newer version"}
         </p>
       )}
     </div>

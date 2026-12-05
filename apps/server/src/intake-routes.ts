@@ -73,7 +73,7 @@ export function registerIntakeRoutes(app: Hono, deps: IntakeDeps): void {
 function firstWords(c: IntakeConversation): string {
   const text = c.messages.find((m) => m.role === "user" && m.text)?.text ?? "";
   const words = text.split(/\s+/).slice(0, 6).join(" ");
-  return words ? `${words}${text.split(/\s+/).length > 6 ? "…" : ""}` : "New mandate";
+  return words ? `${words}${text.split(/\s+/).length > 6 ? "…" : ""}` : "New deal";
 }
 
 export function intakeView(c: IntakeConversation, library: MandateLibrary, locale: string) {
@@ -89,7 +89,7 @@ export function intakeView(c: IntakeConversation, library: MandateLibrary, local
   return {
     id: c.id,
     mandateId: c.mandateId,
-    title: detail?.title ?? (c.fields.title || "New mandate"),
+    title: detail?.title ?? (c.fields.title || "New deal"),
     state: detail?.state ?? "new",
     messages: c.messages.map((m) => ({
       id: m.id,

@@ -62,7 +62,7 @@ export function InsightsPanel({ view, responding, sessionId, onDecide, onPause, 
           <h2 className="panel-title" id="insights-title">Negotiation</h2>
         </header>
         <div className="empty">
-          <p>Choose a mandate and start a new negotiation. What Kritva knows and decides shows up here.</p>
+          <p>Opening the negotiation. What Kritva knows and decides shows up here.</p>
         </div>
       </section>
     );

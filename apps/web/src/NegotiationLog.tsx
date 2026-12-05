@@ -8,6 +8,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, ApiError, type NegotiationLogRow } from "./api.ts";
 import { BeakerIcon, ChevronIcon, PhoneIcon } from "./icons.tsx";
 import { Select, type SelectOption } from "./Select.tsx";
+import { PageHeader } from "./PageHeader.tsx";
 
 const POLL_MS = 5000;
 const spring = { type: "spring", duration: 0.35, bounce: 0 } as const;
@@ -21,9 +22,10 @@ const STATUS: Record<NegotiationLogRow["status"], { label: string; tone: "live" 
   ended: { label: "Ended", tone: "stop" },
 };
 
-type Filter = "all" | "real" | "test";
+type Filter = "all" | "needs" | "real" | "test";
 const FILTERS: Array<{ id: Filter; label: string }> = [
   { id: "all", label: "All" },
+  { id: "needs", label: "Needs you" },
   { id: "real", label: "With counterparties" },
   { id: "test", label: "Tests" },
 ];
@@ -96,71 +98,62 @@ export function NegotiationLog({ onOpen, onRows, test }: { onOpen: (row: Negotia
     return () => window.clearInterval(timer);
   }, [load]);
 
-  const shown = (rows ?? []).filter((r) => filter === "all" || (filter === "test" ? r.origin === "test" : r.origin !== "test"));
+  const matches = (r: NegotiationLogRow, f: Filter) => f === "all" || (f === "needs" ? r.status === "awaiting_approval" : f === "test" ? r.origin === "test" : r.origin !== "test");
+  const shown = (rows ?? []).filter((r) => matches(r, filter));
   const live = (rows ?? []).filter((r) => r.live).length;
   const needsYou = (rows ?? []).filter((r) => r.status === "awaiting_approval").length;
 
   return (
-    <main className="board-page log-page">
-      <header className="board-header">
-        <div className="board-heading">
-          <h1 className="board-title">Negotiations</h1>
-          <p className="board-counters tabular" aria-live="polite">
-            {rows ? (
-              <>
-                <span>{rows.length} {rows.length === 1 ? "negotiation" : "negotiations"}</span>
-                {live > 0 && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="log-live-count">{live} on a call now</span>
-                  </>
-                )}
-                {needsYou > 0 && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span>{needsYou} {needsYou === 1 ? "needs" : "need"} your approval</span>
-                  </>
-                )}
-              </>
-            ) : (
-              "Loading…"
-            )}
-          </p>
-        </div>
-        {/* The page's one primary action: test a mandate by playing the other side. */}
-        <div className="page-action">
-          <Select label="Mandate to test" value={test.mandateId} options={test.mandates} onChange={test.onChoose} />
-          <button type="button" className="button button-accent" onClick={test.onStart} disabled={test.starting || !test.mandateId}>
-            {test.starting ? <span className="spinner" aria-hidden="true" /> : <BeakerIcon />}
-            Test negotiation
-          </button>
-        </div>
-      </header>
+    <div className="page">
+      <PageHeader
+        title="Negotiations"
+        description="Every conversation Kritva has had for you, across all deals. Open one to read it and see what Kritva knows."
+        meta={
+          rows ? (
+            <span className="page-meta-item tabular" aria-live="polite">
+              {rows.length} {rows.length === 1 ? "negotiation" : "negotiations"}
+              {live > 0 ? `, ${live} on a call now` : ""}
+              {needsYou > 0 ? `, ${needsYou} ${needsYou === 1 ? "needs" : "need"} your approval` : ""}
+            </span>
+          ) : null
+        }
+        actions={
+          // A test: you play the counterparty against one of your deals. The page's one orange action.
+          <div className="page-action">
+            <Select label="Deal to test" value={test.mandateId} options={test.mandates} onChange={test.onChoose} />
+            <button type="button" className="button button-accent" onClick={test.onStart} disabled={test.starting || !test.mandateId}>
+              {test.starting ? <span className="spinner" aria-hidden="true" /> : <BeakerIcon />}
+              Test negotiation
+            </button>
+          </div>
+        }
+      />
 
-      {error && <p className="composer-error" role="alert">{error}</p>}
+      {error && <p className="page-error composer-error" role="alert">{error}</p>}
 
-      <section className="panel log-panel" aria-label="Negotiation log">
+      <section className="table log-table" aria-label="Negotiations">
         {/* Filters belong to the list they filter. */}
         <div className="log-toolbar">
           <div className="log-filters" role="group" aria-label="Show">
             {FILTERS.map((f) => (
               <button key={f.id} type="button" className="filter" aria-pressed={filter === f.id} onClick={() => setFilter(f.id)}>
                 {f.label}
+                <span className="filter-count tabular">{(rows ?? []).filter((r) => matches(r, f.id)).length}</span>
               </button>
             ))}
           </div>
           <span className="log-shown tabular">{rows ? `${shown.length} shown` : ""}</span>
         </div>
         <div className="log-head" aria-hidden="true">
-          <span>Who</span>
-          <span>How</span>
+          <span>Counterparty</span>
+          <span>Channel</span>
           <span>Status</span>
-          <span>Calls</span>
+          <span>Activity</span>
           <span className="log-head-when">Last activity</span>
         </div>
         {rows && shown.length === 0 ? (
           <p className="board-none">
-            {filter === "test" ? "No tests yet. Pick a mandate above and start a test negotiation." : filter === "real" ? "No negotiations with counterparties yet. Make a mandate live, then share it or start negotiations from its counterparty list." : "No negotiations yet. Start a test negotiation, or make a mandate live and share it."}
+            {filter === "needs" ? "Nothing needs you right now. When a counterparty accepts terms that need your approval, it shows here." : filter === "test" ? "No tests yet. Pick a deal above and start a test negotiation: you play the counterparty." : filter === "real" ? "No negotiations with counterparties yet. Open a deal, add counterparties and start the calls." : "No negotiations yet. Open a deal and add counterparties, or start a test negotiation above."}
           </p>
         ) : (
           <ol className="log-list">
@@ -187,7 +180,7 @@ export function NegotiationLog({ onOpen, onRows, test }: { onOpen: (row: Negotia
                         {status.label}
                       </span>
                       <span className="log-calls tabular">
-                        {row.calls.count > 0 ? `${row.calls.count} ${row.calls.count === 1 ? "call" : "calls"} · ${duration(row.calls.seconds)}` : `${row.messages} ${row.messages === 1 ? "message" : "messages"}`}
+                        {row.calls.count > 0 ? `${row.calls.count} ${row.calls.count === 1 ? "call" : "calls"}, ${duration(row.calls.seconds)}` : `${row.messages} ${row.messages === 1 ? "message" : "messages"}`}
                       </span>
                       <span className="log-when tabular">
                         <time dateTime={row.lastAt}>{when(row.lastAt)}</time>
@@ -201,6 +194,6 @@ export function NegotiationLog({ onOpen, onRows, test }: { onOpen: (row: Negotia
           </ol>
         )}
       </section>
-    </main>
+    </div>
   );
 }

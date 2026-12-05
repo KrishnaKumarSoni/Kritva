@@ -145,7 +145,7 @@
       ],
       "file": "mandates/demo.confirmed.json",
       "description": "The seller mandate used for the hackathon demo and the buyer scenarios.",
-      "label": "Demo seller mandate"
+      "label": "Demo: king-size bed sale"
     },
     "conditional-test": {
       "sources": [
@@ -154,7 +154,7 @@
       ],
       "file": "mandates/conditional-test.confirmed.json",
       "description": "Test data only: a minimum of ₹19,000, with ₹18,000 allowed only for Saturday collection.",
-      "label": "Conditional test mandate"
+      "label": "Test: conditional offers"
     },
     "exception-test": {
       "sources": [
@@ -162,7 +162,7 @@
         "exception-test-instructions"
       ],
       "file": "mandates/exception-test.confirmed.json",
-      "label": "Exception test mandate",
+      "label": "Test: exceptions",
       "description": "Test data only: a ₹18,000 minimum where lower prices need the seller's approval."
     }
   },
