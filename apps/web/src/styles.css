@@ -1846,6 +1846,10 @@ input {
   gap: var(--space-2);
   flex: none;
 }
+/* A narrow panel puts the actions under the heading instead of over it. */
+.insights .panel-header {
+  flex-wrap: wrap;
+}
 /* The body scrolls on its own only in the fixed-height desktop layout; on narrow screens the page scrolls. */
 @media (min-width: 60rem) {
   .insights-body {
@@ -3326,6 +3330,19 @@ input {
   text-wrap: pretty;
 }
 /* Space and a hairline, not a nested box, so the card's radius stays concentric. */
+.approval-extras {
+  display: grid;
+  gap: var(--space-2);
+}
+.extras-list {
+  margin: 0;
+  padding-inline-start: 18px;
+  display: grid;
+  gap: 4px;
+  font-size: var(--text-ui);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
 .approval-facts {
   display: grid;
   gap: var(--space-2);

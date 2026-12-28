@@ -35,6 +35,8 @@ export interface ServerHost {
   recordings: RecordingStore | null;
   /** Cloudflare Email Sending, when running on Cloudflare. */
   emailBinding?: EmailBinding | null;
+  /** Runs wake() at a time, or soon after a restart that slept through it (a Durable Object alarm). Default: a timer. */
+  wakeAt?: (at: number) => void;
 }
 
 export function composeServer(host: ServerHost) {
@@ -48,6 +50,8 @@ export function composeServer(host: ServerHost) {
   const liveCalls = new LiveCalls();
   // Kritva calling counterparties: set once the phone setup is read, below (Vobiz, or Twilio's outbound.ts).
   let dialer: Dialer | null = null;
+  let vobiz: VobizPhone | null = null;
+  const wakeAt = host.wakeAt ?? ((at: number) => void setTimeout(() => void vobiz?.wake(), Math.max(0, at - Date.now())).unref());
   const mappingLlm = createMappingLlmFromEnv();
   // Case-level mandates live in their own tables, so they exist before any session starts.
   // The library maps the intake agent's plain-prose brief, which low reasoning effort handles as well as the
@@ -58,6 +62,16 @@ export function composeServer(host: ServerHost) {
   // Every live mandate has the listing code callers give on the shared phone line; mandates saved before codes existed get one now.
   const coded = library.ensureListingCodes();
   if (coded) console.log(`Listing codes: gave ${coded} saved mandate(s) their code.`);
+  /** The principal's list entry a session is with. */
+  const entryOf = (sessionId: string) => {
+    const group = groups.groupOf(sessionId);
+    const entryId = group?.members.find((m) => m.sessionId === sessionId)?.entryId;
+    return (entryId && library.counterparties(group!.mandateId).find((e) => e.id === entryId)) || null;
+  };
+  const callBackNumber = (sessionId: string) => {
+    const phone = entryOf(sessionId)?.phone;
+    return phone ? normalizeNumber(phone) : (vobiz?.numberFor(sessionId) ?? null);
+  };
   // Kritva runs each turn as an agent (OpenAI Agents SDK); the turn model reviews its wording.
   const engine = new NegotiationEngine({
     record,
@@ -74,6 +88,10 @@ export function composeServer(host: ServerHost) {
       liveCalls.breakIn(sessionId);
       void hangUpPending(dialer, sessionId);
     },
+    // The name on the principal's list, so a call can greet the person it is for.
+    counterpartyNameFor: (sessionId) => entryOf(sessionId)?.name || null,
+    // The number a decision is rung back on: the one on the principal's list, or the one Kritva just rang.
+    callBackNumberFor: (sessionId) => callBackNumber(sessionId),
     contactFor: (sessionId) => liveCalls.contactFor(sessionId),
     onDealConcluded: ({ mandateId }) => {
       const closed = library.setLifecycle(mandateId, "closed");
@@ -88,7 +106,6 @@ export function composeServer(host: ServerHost) {
   const boardCalls = env.KRITVA_BOARD_CALLS === "on";
   const sarvam = sarvamFromEnv(env);
   const telephony = env.KRITVA_TELEPHONY?.trim() || (sarvam && env.VOBIZ_AUTH_ID ? "vobiz" : "twilio");
-  let vobiz: VobizPhone | null = null;
   let phone: ReturnType<typeof phoneFromEnv> = null;
   if (telephony === "vobiz") {
     const vobizSetup = vobizSettingsFromEnv(env, listings[0]?.caseId ?? null);
@@ -97,7 +114,7 @@ export function composeServer(host: ServerHost) {
       const s = vobizSetup.settings;
       const listed = (to: string) => library.list().some((m) => library.counterparties(m.mandateId).some((e) => e.phone && normalizeNumber(e.phone, s.countryCode) === to));
       const threshold = Number(env.KRITVA_VOBIZ_VAD_THRESHOLD);
-      vobiz = new VobizPhone({ engine, record, library, listings, groups, liveCalls, settings: s, speech: new SarvamSpeech(sarvam), api: new VobizApi(s.authId, s.authToken), log: (entry) => console.log("[phone]", JSON.stringify(entry)), isListed: boardCalls ? listed : undefined, languages: realtimeSettingsFromEnv().languages, vadThreshold: Number.isFinite(threshold) && threshold > 0 ? threshold : undefined });
+      vobiz = new VobizPhone({ engine, record, library, listings, groups, liveCalls, settings: s, speech: new SarvamSpeech(sarvam), api: new VobizApi(s.authId, s.authToken), log: (entry) => console.log("[phone]", JSON.stringify(entry)), isListed: boardCalls ? listed : undefined, languages: realtimeSettingsFromEnv().languages, vadThreshold: Number.isFinite(threshold) && threshold > 0 ? threshold : undefined, callBackNumber, retryMs: Math.max(1, Number(env.KRITVA_FOLLOW_UP_RETRY_MINUTES) || 15) * 60_000, wakeAt });
       dialer = vobiz;
       console.log(`Phone calls: on (Vobiz line +${s.number}, Sarvam ${sarvam.sttModel} and ${sarvam.ttsModel} "${sarvam.speaker}"). Incoming calls: ${s.inbound ? JSON.stringify(s.inbound) : "declined"}.`);
     } else console.log(`Phone calls: off (Vobiz needs VOBIZ_AUTH_ID, VOBIZ_AUTH_TOKEN, KRITVA_VOBIZ_NUMBER, an https KRITVA_PUBLIC_URL${sarvam ? "" : " and SARVAM_API_KEY"}).`);
@@ -111,7 +128,7 @@ export function composeServer(host: ServerHost) {
   // Call-backs after the principal decides (Twilio). Without them, every follow-up goes to the counterparty's chat.
   const followUpConfig = followUpSettingsFromEnv(env, phone ? sipUri(phone.settings) : null);
   const followUps = phone && followUpConfig.settings ? new FollowUpCalls({ record, engine, settings: followUpConfig.settings, twilio: phone.twilio, log: (entry) => console.log("[follow-up]", JSON.stringify(entry)) }) : null;
-  console.log(followUps ? "Call-backs: on (Twilio)." : `Call-backs: off${phone ? `. ${followUpConfig.problems.join(" ")}` : vobiz ? " (not on Vobiz yet)" : " (phone calls are off)"}. Follow-ups go to the buyer's chat.`);
+  console.log(followUps || vobiz ? `Call-backs: on (${vobiz ? "Vobiz" : "Twilio"}).` : `Call-backs: off${phone ? `. ${followUpConfig.problems.join(" ")}` : " (phone calls are off)"}. Follow-ups go to the counterparty's chat.`);
   const configuredKey = env.KRITVA_OPERATOR_KEY?.trim();
   // The access key is for scripts and tools; people sign in to the console with an emailed link.
   const operatorKey = configuredKey || randomBytes(24).toString("base64url");

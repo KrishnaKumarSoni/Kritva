@@ -330,3 +330,42 @@ describe("Intake agent: who Kritva contacts", () => {
     expect(library.counterparties(prepared.mandateId).map((e) => e.name)).toEqual(["Ravi", "Asha", "Vikram"]);
   });
 });
+
+describe("What a call needs to know comes from setup", () => {
+  const maximum = { ref: "ceiling", party_id: "principal", term_ref: "price", kind: "maximum" as const, value: money(24_000), condition_refs: [], status: "stated" as const, quotes: q("private-instructions", "Never pay more than ₹24,000.") };
+  const buying: LibraryInput = { title: "Buying a bike", principalRole: "buyer", counterpartyRole: "seller", principalSide: "pays", subject: "second-hand bike", principalName: "Asha", publicText: "I want to buy your second-hand bike. Price: ₹20,000", privateText: "You can negotiate the price. Never pay more than ₹24,000. Ask me before accepting any offer." };
+
+  it("the live mandate carries the person's name and what it is about", async () => {
+    const { library, llm } = setup();
+    llm.mappings.push(extraction({ terms: [priceTerm], positions: [asking], limits: [maximum], permissions: [negotiate, askFirst] }));
+    const made = await library.create(buying);
+    if (!made.ok) throw new Error(made.message);
+    const latest = made.value.latest!;
+    expect(latest.blockers).toEqual([]);
+    const live = library.confirm(made.value.mandateId, { versionId: latest.versionId, draftHash: latest.draftHash, acknowledgedIssueIds: latest.draft.issues.map((i) => i.id) });
+    if (!live.ok) throw new Error(live.message);
+    expect(live.value.mandate.subject).toBe("second-hand bike");
+    expect(live.value.mandate.parties.find((p) => p.isPrincipal)?.name).toBe("Asha");
+  });
+
+  it("editing the text later keeps both, since the form does not show them", async () => {
+    const { library, llm } = setup();
+    const mapping = () => extraction({ terms: [priceTerm], positions: [asking], limits: [maximum], permissions: [negotiate, askFirst] });
+    llm.mappings.push(mapping(), mapping());
+    const made = await library.create(buying);
+    if (!made.ok) throw new Error(made.message);
+    const { subject: _s, principalName: _n, ...form } = buying;
+    const edited = await library.remap(made.value.mandateId, { ...form, title: "Bike" });
+    if (!edited.ok) throw new Error(edited.message);
+    expect(edited.value.input).toMatchObject({ subject: "second-hand bike", principalName: "Asha" });
+  });
+
+  it("a highest price with no opening offer cannot go live: setup asks what to offer first", async () => {
+    const { library, llm } = setup();
+    llm.mappings.push(extraction({ terms: [{ ...priceTerm, quotes: q("private-instructions", "Never pay more than ₹24,000.") }], limits: [maximum], permissions: [negotiate, askFirst] }));
+    const made = await library.create({ ...buying, publicText: "I want to buy your second-hand bike." });
+    if (!made.ok) throw new Error(made.message);
+    expect(made.value.latest!.blockers.join(" ")).toMatch(/offer first/);
+    expect(made.value.latest!.blockers.join(" ")).not.toMatch(/24,?000/);
+  });
+});

@@ -8,6 +8,10 @@
  *                                                                         state: answered
  *     → the media stream opens; a StreamCall runs the negotiation         state: connected
  *     → hangup_url, or the stream closing                                 state: ended, with an outcome
+ *   Over KRITVA_PHONE_MAX_CALLS a call waits as "queued". The greeting is worded while the phone rings.
+ *   Ringing back: start({ session, phone }) calls with the principal's decision and opens with it. Not
+ *   reached: one more try after KRITVA_FOLLOW_UP_RETRY_MINUTES (wake(), from the record, so a restart
+ *   loses nothing), then it lapses, as for call-backs on Twilio (phone/follow-up.ts).
  *   Inbound: Kritva's Vobiz number's application posts answer_url without a token; the call starts a
  *   negotiation under KRITVA_VOBIZ_INBOUND (a listing or a saved mandate) and streams the same way.
  *
@@ -17,7 +21,7 @@
  */
 import { randomBytes } from "node:crypto";
 import type { Context, Hono } from "hono";
-import type { DealGroups, MandateLibrary, NegotiationEngine, NegotiationRecord } from "@kritva/core";
+import { newEventId, type DealGroups, type MandateLibrary, type NegotiationEngine, type NegotiationRecord } from "@kritva/core";
 import { startNegotiation, type CallView, type Dialer } from "../group-routes.ts";
 import type { LiveCalls } from "../live-calls.ts";
 import type { ListingConfig } from "../main-helpers.ts";
@@ -33,6 +37,12 @@ export const VOBIZ_STREAM_PATH = "/api/phone/vobiz/stream";
 
 type State = CallView["state"];
 type Outcome = NonNullable<CallView["outcome"]>;
+
+/** A ringing call whose end was never reported is given up after this, and an answered one that never streamed. */
+const RING_LIMIT_MS = 3 * 60_000;
+const QUEUE_LIMIT_MS = 30 * 60_000;
+/** A call-back still "calling" in the record after this was lost (a restart); it counts as not reached. */
+const LOST_CALL_MS = 5 * 60_000;
 
 interface Call {
   callId: string;
@@ -50,6 +60,11 @@ interface Call {
   endedAt: Date | null;
   endReason: string | null;
   stream: StreamCall | null;
+  dialledAt: Date | null;
+  /** The greeting worded while it rings, until a stream takes it over. */
+  greetingId: string | null;
+  /** Ringing back with the principal's decision: which decision, and which try. */
+  followUp: { responseId: string; attempt: number } | null;
 }
 
 export interface VobizPhoneDeps {
@@ -69,6 +84,13 @@ export interface VobizPhoneDeps {
   vadThreshold?: number;
   /** Languages Kritva speaks on calls (KRITVA_VOICE_LANGUAGES, as for browser calls). */
   languages?: string[];
+  /** The number a session's counterparty is reached on, when a call-back starts from the record alone. */
+  callBackNumber?: (sessionId: string) => string | null;
+  /** Wait before the one retry of a call-back. */
+  retryMs?: number;
+  /** Asks the host to call wake() at a time, surviving a restart where the host can (a Durable Object alarm). */
+  wakeAt?: (at: number) => void;
+  now?: () => number;
 }
 
 export class VobizPhone implements Dialer {
@@ -110,12 +132,18 @@ export class VobizPhone implements Dialer {
   }
 
   listForSession(sessionId: string): CallView[] {
+    this.#expire();
     return [...this.#calls.values()].filter((c) => c.sessionId === sessionId).map(view);
   }
 
   get(callId: string): CallView | null {
     const call = this.#calls.get(callId);
     return call ? view(call) : null;
+  }
+
+  /** The number of the latest call with this session's counterparty, while it is remembered. */
+  numberFor(sessionId: string): string | null {
+    return [...this.#calls.values()].findLast((c) => c.sessionId === sessionId && c.number)?.number ?? null;
   }
 
   /** Ends a call in any state. False when it was not in progress. */
@@ -134,9 +162,24 @@ export class VobizPhone implements Dialer {
     if (!dialable.ok) return dialable;
     const briefing = await this.#d.engine.voiceBriefing(sessionId);
     if (!briefing || briefing.status !== "active") return { ok: false, code: "session_not_active", message: "This negotiation isn't active, so Kritva can't call about it." };
-    if (this.#lines() >= s.maxCalls) return { ok: false, code: "busy", message: `Kritva is already on ${s.maxCalls} calls. Try again when one ends.` };
     const call = this.#newCall(sessionId, "outbound", normalizeNumber(rawTo, s.countryCode));
+    if (!(await this.#dialOrQueue(call))) return { ok: false, code: "provider_error", message: "The call couldn't be placed. Nothing was dialled." };
+    return { ok: true, call: view(call) };
+  }
+
+  /** Dials now, or leaves the call queued when every line is in use. False when the provider refused it. */
+  async #dialOrQueue(call: Call): Promise<boolean> {
+    if (this.#lines() >= this.#d.settings.maxCalls) {
+      this.#log({ kind: "vobiz_outbound_queued", callId: call.callId, sessionId: call.sessionId, to: maskNumber(call.number) });
+      return true;
+    }
+    return this.#dial(call);
+  }
+
+  async #dial(call: Call): Promise<boolean> {
+    const s = this.#d.settings;
     call.state = "dialling";
+    call.dialledAt = new Date(this.#now());
     const base = s.publicUrl.replace(/\/+$/, "");
     try {
       const placed = await this.#d.api.placeCall({
@@ -150,10 +193,128 @@ export class VobizPhone implements Dialer {
       call.callUuid = placed.callUuid;
     } catch (error) {
       this.#end(call, "failed", `provider: ${String(error).slice(0, 200)}`);
-      return { ok: false, code: "provider_error", message: "The call couldn't be placed. Nothing was dialled." };
+      return false;
     }
-    this.#log({ kind: "vobiz_outbound_placed", callId: call.callId, sessionId, to: maskNumber(call.number), callUuid: call.callUuid });
-    return { ok: true, call: view(call) };
+    // Cancelled while Vobiz was queuing it: end the provider's call too.
+    if ((call.state as State) === "ended") {
+      void this.#d.api.hangup(call.callUuid).catch(() => undefined);
+      return true;
+    }
+    this.#log({ kind: "vobiz_outbound_placed", callId: call.callId, sessionId: call.sessionId, to: maskNumber(call.number), callUuid: call.callUuid });
+    if (!call.followUp) void this.#wordGreeting(call).catch((error) => this.#log({ kind: "vobiz_greeting_not_ready", callId: call.callId, error: String(error).slice(0, 200) }));
+    return true;
+  }
+
+  /** Words the greeting while the phone rings, so they are not met with silence when they pick up. */
+  async #wordGreeting(call: Call) {
+    // A decision waiting to be told is what this call opens with.
+    const { followUp } = await this.#d.engine.state(call.sessionId);
+    if (followUp.decision && !followUp.followedUp) return;
+    const greeted = await this.#d.engine.greet({ sessionId: call.sessionId, channel: "voice", outbound: true });
+    if (!greeted.ok || !greeted.reply || call.stream || call.connectedAt) return;
+    call.greetingId = greeted.reply.messageId;
+    if ((call.state as State) === "ended") await this.#greetingUnheard(call);
+  }
+
+  /** Nobody picked up: the record must not read as if they had been greeted. */
+  async #greetingUnheard(call: Call) {
+    const messageId = call.greetingId;
+    if (!messageId) return;
+    call.greetingId = null;
+    await this.#d.engine.reportDelivery({ sessionId: call.sessionId, messageId, channel: "voice", status: "interrupted", deliveredText: "" });
+  }
+
+  /** Dials queued calls, oldest first, while lines are free. One whose negotiation stopped is cancelled. */
+  async #pump(): Promise<void> {
+    for (const call of [...this.#calls.values()].filter((c) => c.state === "queued")) {
+      if (this.#lines() >= this.#d.settings.maxCalls) return;
+      if (call.state !== "queued") continue;
+      call.state = "dialling";
+      call.dialledAt = new Date(this.#now());
+      const briefing = await this.#d.engine.voiceBriefing(call.sessionId).catch(() => null);
+      if (call.followUp || briefing?.status === "active") await this.#dial(call);
+      else this.#end(call, "cancelled", "The negotiation stopped before the call was placed.");
+    }
+  }
+
+  // ---------- Ringing back with the principal's decision ----------
+
+  /**
+   * Rings them with the principal's latest decision. False when there is nothing to tell or no number that
+   * may be called (the decision then goes to the chat); a call that fails to go out is retried like any other.
+   */
+  async start(sessionId: string, phone: string, attempt = 1): Promise<{ ok: boolean; error?: string }> {
+    const { followUp } = await this.#d.engine.state(sessionId);
+    if (!followUp.decision || followUp.followedUp) return { ok: false, error: "nothing_to_follow_up" };
+    // A call already on its way opens with the decision.
+    if (this.listForSession(sessionId).some((c) => c.state !== "ended")) return { ok: true };
+    const number = [phone, this.#d.callBackNumber?.(sessionId)].find((n) => n && this.canDial(n).ok);
+    if (!number) return { ok: false, error: "number_not_callable" };
+    const call = this.#newCall(sessionId, "outbound", normalizeNumber(number, this.#d.settings.countryCode));
+    call.followUp = { responseId: followUp.decision.responseId, attempt };
+    await this.#note(call, "calling");
+    this.#d.wakeAt?.(this.#now() + LOST_CALL_MS);
+    await this.#dialOrQueue(call);
+    return { ok: true };
+  }
+
+  /** Continues call-backs that are due, from the record: the retry after a wait, or one a restart lost. */
+  async wake(): Promise<void> {
+    this.#expire();
+    void this.#pump();
+    for (const { id } of await this.#d.record.listSessions()) {
+      try {
+        const { events } = await this.#d.record.context(id);
+        if (!events.some((e) => e.type === "follow_up_attempted")) continue;
+        const { followUp, status } = await this.#d.engine.state(id);
+        const last = followUp.attempts.findLast((a) => a.channel === "call");
+        if (!last || !followUp.decision || followUp.followedUp || last.outcome === "sent") continue;
+        if (status !== "active" && !(followUp.decision.decision === "declined" && last.attempt < 2)) continue;
+        if (this.listForSession(id).some((c) => c.state !== "ended")) continue;
+        const due = Date.parse(last.recordedAt) + (last.outcome === "no_answer" || last.outcome === "failed" ? this.#retryMs() : LOST_CALL_MS);
+        if (last.attempt >= 2) {
+          if (last.outcome === "no_answer" || last.outcome === "failed" || due <= this.#now()) await this.#lapse(id);
+          else this.#d.wakeAt?.(due);
+        } else if (due > this.#now()) this.#d.wakeAt?.(due);
+        else {
+          const number = followUp.phone ?? this.#d.callBackNumber?.(id) ?? this.numberFor(id);
+          const again = number ? await this.start(id, number, last.attempt + 1) : { ok: false };
+          if (!again.ok) await this.#lapse(id);
+        }
+      } catch (error) {
+        this.#log({ kind: "follow_up_wake_failed", sessionId: id, error: String(error).slice(0, 200) });
+      }
+    }
+  }
+
+  async #lapse(sessionId: string) {
+    const lapsed = await this.#d.engine.lapseFollowUp({ sessionId, reason: "The call-back was not answered, twice." });
+    this.#log({ kind: "follow_up_lapsed", sessionId, ok: lapsed.ok });
+  }
+
+  async #note(call: Call, outcome: "calling" | "reached" | "no_answer" | "failed") {
+    const recorded = await this.#d.record.append(
+      call.sessionId,
+      { id: newEventId(), type: "follow_up_attempted", channel: null, payload: { responseId: call.followUp!.responseId, channel: "call", attempt: call.followUp!.attempt, outcome, providerCallId: null } },
+      { kind: "system", partyId: null },
+    );
+    if (!recorded.ok) this.#log({ kind: "follow_up_not_recorded", sessionId: call.sessionId, error: recorded.error.message });
+  }
+
+  /** A call-back is over: told, or not reached and tried once more later. */
+  async #followUpOver(call: Call, outcome: Outcome) {
+    if ((await this.#d.engine.state(call.sessionId)).followUp.followedUp) return;
+    await this.#note(call, call.connectedAt || outcome === "failed" ? "failed" : "no_answer");
+    if (call.followUp!.attempt >= 2) await this.#lapse(call.sessionId);
+    else this.#d.wakeAt?.(this.#now() + this.#retryMs());
+  }
+
+  #retryMs(): number {
+    return this.#d.retryMs ?? 15 * 60_000;
+  }
+
+  #now(): number {
+    return this.#d.now?.() ?? Date.now();
   }
 
   // ---------- Webhooks and the media stream ----------
@@ -180,7 +341,7 @@ export class VobizPhone implements Dialer {
           return xml(c, hangupXml);
         }
         call.state = "answered";
-        call.answeredAt = new Date();
+        call.answeredAt = new Date(this.#now());
         call.callUuid ??= params.CallUUID ?? null;
       } else {
         call = await this.#inbound(params);
@@ -270,7 +431,9 @@ export class VobizPhone implements Dialer {
       languages: this.#d.languages,
       onConnected: () => {
         call.state = "connected";
-        call.connectedAt = new Date();
+        call.connectedAt = new Date(this.#now());
+        call.greetingId = null;
+        if (call.followUp) void this.#note(call, "reached");
         this.#d.liveCalls?.register(call.sessionId, stream as unknown as RealtimeCall, call.number);
       },
       onEnded: (reason) => {
@@ -320,7 +483,7 @@ export class VobizPhone implements Dialer {
     }
     const call = this.#newCall(started.sessionId, "inbound", from);
     call.state = "answered";
-    call.answeredAt = new Date();
+    call.answeredAt = new Date(this.#now());
     call.callUuid = params.CallUUID ?? null;
     this.#log({ kind: "vobiz_inbound", callId: call.callId, sessionId: call.sessionId, from: maskNumber(from) });
     return call;
@@ -328,18 +491,31 @@ export class VobizPhone implements Dialer {
 
   #newCall(sessionId: string, direction: Call["direction"], number: string | null): Call {
     // Calls that ended hours ago are forgotten here, not by a timer: a pending timer would keep the server object in memory.
-    const old = Date.now() - 6 * 3_600_000;
+    const old = this.#now() - 6 * 3_600_000;
     for (const ended of [...this.#calls.values()].filter((c) => c.endedAt && c.endedAt.getTime() < old)) {
       this.#calls.delete(ended.callId);
       this.#byToken.delete(ended.token);
+      for (const key of this.#byRequest.keys()) if (key.startsWith(`${ended.sessionId}:`)) this.#byRequest.delete(key);
     }
-    const call: Call = { callId: `vc_${randomBytes(9).toString("base64url")}`, token: randomBytes(18).toString("base64url"), sessionId, direction, number, state: "queued", outcome: null, callUuid: null, startedAt: new Date(), answeredAt: null, connectedAt: null, endedAt: null, endReason: null, stream: null };
+    const call: Call = { callId: `vc_${randomBytes(9).toString("base64url")}`, token: randomBytes(18).toString("base64url"), sessionId, direction, number, state: "queued", outcome: null, callUuid: null, startedAt: new Date(this.#now()), answeredAt: null, connectedAt: null, endedAt: null, endReason: null, stream: null, dialledAt: null, greetingId: null, followUp: null };
     this.#calls.set(call.callId, call);
     this.#byToken.set(call.token, call);
     return call;
   }
 
+  /** Gives up calls whose end was never reported, so a lost webhook can't hold a line or block calling them again. */
+  #expire() {
+    const now = this.#now();
+    for (const call of this.#calls.values()) {
+      if (call.state === "ended" || call.stream) continue;
+      if (call.state === "queued") {
+        if (now - call.startedAt.getTime() > QUEUE_LIMIT_MS) this.#end(call, "cancelled", "No line was free in time.");
+      } else if (now - (call.answeredAt ?? call.dialledAt ?? call.startedAt).getTime() > RING_LIMIT_MS) this.#end(call, "failed", "Vobiz never reported how the call ended.");
+    }
+  }
+
   #lines(): number {
+    this.#expire();
     return [...this.#calls.values()].filter((c) => c.state !== "ended" && c.state !== "queued").length;
   }
 
@@ -347,10 +523,14 @@ export class VobizPhone implements Dialer {
     if (call.state === "ended") return;
     call.state = "ended";
     call.outcome = outcome;
-    call.endedAt = new Date();
+    call.endedAt = new Date(this.#now());
     call.endReason = reason;
     call.stream = null;
     this.#log({ kind: "vobiz_call_over", callId: call.callId, direction: call.direction, outcome, reason });
+    const failed = (error: unknown) => this.#log({ kind: "vobiz_after_call_failed", callId: call.callId, error: String(error).slice(0, 200) });
+    if (call.greetingId) void this.#greetingUnheard(call).catch(failed);
+    if (call.followUp) void this.#followUpOver(call, outcome).catch(failed);
+    void this.#pump().catch(failed);
   }
 
   #log(entry: Record<string, unknown>) {

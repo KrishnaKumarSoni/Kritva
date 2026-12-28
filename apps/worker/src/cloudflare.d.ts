@@ -7,10 +7,13 @@ declare module "cloudflare:workers" {
     toArray(): Record<string, unknown>[];
   }
   export interface DurableObjectStorage {
+    getAlarm(): Promise<number | null>;
+    setAlarm(at: number): Promise<void>;
     sql: { exec(query: string, ...bindings: unknown[]): SqlStorageCursor };
     transactionSync<T>(fn: () => T): T;
   }
   export interface DurableObjectState {
+    waitUntil(promise: Promise<unknown>): void;
     storage: DurableObjectStorage;
     blockConcurrencyWhile<T>(fn: () => Promise<T>): Promise<T>;
   }

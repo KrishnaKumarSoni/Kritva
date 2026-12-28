@@ -36,6 +36,8 @@
     // Phone calls: Vobiz carries the line, Sarvam hears and speaks, Kritva's engine decides every word (docs/Kritva_Phone_Calls.md, section 17).
     "KRITVA_TELEPHONY": "vobiz",
     "KRITVA_VOBIZ_NUMBER": "+918064264194",
-    "KRITVA_VOBIZ_INBOUND": "bed-sale"
+    "KRITVA_VOBIZ_INBOUND": "bed-sale",
+    // Every turn waits on three model calls in a row: OpenAI's faster tier takes about a quarter off each.
+    "KRITVA_TURN_SERVICE_TIER": "priority"
   }
 }

@@ -85,6 +85,8 @@ export function gateTerms(state: NegotiationState, plan: Plan, preparedRevision:
     const approval = approvedFor(state, hash);
 
     for (const f of check.findings) {
+      // A figure no rule covers is the principal's call: already approved for these terms, or being asked now.
+      if (f.status === "needs_clarification" && (f.basis === "unaddressed" || f.basis === "descriptive") && (plan.asksPrincipal || approval?.purpose === "exception")) continue;
       if (f.status === "needs_clarification") {
         reasons.push({ rule: "deal_space_unclear", detail: `${f.termName}: ${f.detail}` });
       }
@@ -103,12 +105,17 @@ export function gateTerms(state: NegotiationState, plan: Plan, preparedRevision:
       }
     }
 
+    // No limit covers this figure: only the principal can say yes to it, whatever else they may leave to Kritva.
+    if (plan.asksPrincipal && !approval) reasons.push({ rule: "approval_required", detail: "No limit is set for this, so the principal decides." });
+
     // Authority to move a term away from the principal's own stated value.
     for (const t of terms) {
       const principalValue = state.view.defaultPackage.find((d) => d.termId === t.termId);
       if (!principalValue || JSON.stringify(principalValue.value) === JSON.stringify(t.value)) continue;
+      // A better price for the principal than the one they asked for needs no authority to move.
+      if (betterForPrincipal(state, t)) continue;
       const mode = authority.propose(t.termId, terms);
-      if (mode === "autonomous" || approval) continue;
+      if (mode === "autonomous" || approval || plan.asksPrincipal) continue;
       const name = state.space.terms.find((x) => x.termId === t.termId)?.name ?? t.termId;
       if (mode === "unresolved") reasons.push({ rule: "authority_unresolved", detail: `The mandate's rules for ${name} conflict.` });
       else if (mode === "requires_approval") reasons.push({ rule: "approval_required", detail: `Changing ${name} needs the principal's approval.` });
@@ -138,6 +145,15 @@ export function gateTerms(state: NegotiationState, plan: Plan, preparedRevision:
   if (any("exception_required", "approval_required")) return result("needs_approval");
   return result("allow");
 }
+
+/** The main amount, at a value the principal prefers to their own opening one. */
+function betterForPrincipal(state: NegotiationState, t: OfferTerm): boolean {
+  const n = state.view.negotiable;
+  if (!n || t.termId !== n.termId || !("amount" in t.value) || authority(state).unresolvedTerms.has(t.termId)) return false;
+  const amount = t.value.amount as number;
+  return n.direction === "up" ? amount > n.opening : amount < n.opening;
+}
+const authority = (state: NegotiationState) => state.view.authority;
 
 /** Phase 2: the words must say exactly what was checked, reveal nothing private, and claim nothing unsupported. */
 export function gateWording(state: NegotiationState, plan: Plan, text: string): GateResult {

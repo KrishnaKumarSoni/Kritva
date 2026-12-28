@@ -220,7 +220,7 @@ Kritva can call a counterparty (`phone/outbound.ts`):
 2. When the counterparty answers, Twilio sends the call to OpenAI with `X-Kritva-Call=<token>`.
 3. The server joins the call to its session. Kritva says who calls, for whom and why.
 
-Calls over `KRITVA_PHONE_MAX_CALLS` wait in a queue. There are no automatic retries.
+Calls over `KRITVA_PHONE_MAX_CALLS` wait in a queue. A first call is not retried automatically. A call back with the principal's decision is tried once more after `KRITVA_FOLLOW_UP_RETRY_MINUTES`.
 
 WARNING: Indian rules prohibit cold calls and need consent for numbers on the Do-Not-Disturb registry. Kritva can call only the numbers in `KRITVA_PHONE_OUTBOUND_ALLOW`. Do not add a number without the consent of its owner.
 
@@ -258,7 +258,7 @@ The server uses port 8787.
 | Function | Default | Setting |
 | --- | --- | --- |
 | Mapping | `gpt-5.5` | `KRITVA_MAPPING_MODEL` |
-| Turn and agent | `gpt-5.4-mini` | `KRITVA_TURN_MODEL`, `KRITVA_AGENT_MODEL` |
+| Turn and agent | `gpt-6-luna` | `KRITVA_TURN_MODEL`, `KRITVA_AGENT_MODEL`; `KRITVA_TURN_SERVICE_TIER=priority` for OpenAI's faster tier |
 | Intake | `gpt-5.4-mini` | `KRITVA_INTAKE_MODEL` |
 | Realtime voice | `gpt-realtime-2.1`, voice `marin` | `KRITVA_REALTIME_MODEL` |
 | Voice transcript | `gpt-transcribe` | `KRITVA_REALTIME_TRANSCRIBE_MODEL` |

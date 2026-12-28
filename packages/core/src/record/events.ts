@@ -222,6 +222,8 @@ export const PAYLOADS = {
       .default(null),
     mandateRevision: z.number().int().min(1).nullable().default(null),
     guidance: z.string().max(120).nullable().default(null),
+    /** Terms they asked about that only the principal can answer. */
+    toCheck: z.array(z.string().min(1).max(500)).max(20).optional(),
     /** Private: what the counterparty's commitments earned toward a discount, what was used, and what remains. */
     allowance: z
       .strictObject({
@@ -262,6 +264,8 @@ export const PAYLOADS = {
     breachedRuleIds: z.array(Id).max(20).default([]),
     /** What approval allows, in plain words, for the principal reviewing it. */
     requestedAction: z.string().max(500).default(""),
+    /** What the counterparty also asked for that the mandate does not cover: approving says yes to these too. */
+    openRequests: z.array(z.string().min(1).max(500)).max(20).optional(),
   }),
   approval_responded: z.strictObject({
     requestId: Id,
@@ -325,6 +329,8 @@ export const PAYLOADS = {
     mandateRevision: z.number().int().min(1),
     acceptanceId: Id,
     approvalId: Id.nullable(),
+    /** What the principal agreed to beyond the terms, when they approved (openRequests on the request). */
+    alsoAgreed: z.array(z.string().min(1).max(500)).max(40).optional(),
   }),
   /** A drafted reply that failed the outgoing check and was never shown. */
   reply_blocked: z.strictObject({

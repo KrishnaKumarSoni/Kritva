@@ -33,12 +33,21 @@ export interface MandateView {
   /** The parties' roles as the host app supplied them, used in wording. */
   principalRole: string;
   counterpartyRole: string;
+  /** The principal's own name, as the other side may hear it. Null when they did not give one. */
+  principalName: string | null;
+  /** What the deal is about, in a few public words. Null on mandates saved without one. */
+  subject: string | null;
   /** Whether the principal receives or pays the negotiated amount: as stated, else read from the limit. */
   principalSide: "receives" | "pays" | null;
   terms: Map<string, Term>;
   /** The principal's public, unconditional values, i.e. the default complete terms. */
   defaultPackage: OfferTerm[];
   negotiable: NegotiableTerm | null;
+  /**
+   * The price when the principal named none of their own ("ask them for their price"): Kritva has nothing to
+   * put forward, so it asks for theirs and takes it to the principal. Null whenever there is an opening price.
+   */
+  unpriced: { termId: string; name: string; currency: string | null } | null;
   /** Unconditional must_equal / must_not_equal rules per term. */
   fixedRules: Map<string, { kind: "must_equal" | "must_not_equal"; value: Value }[]>;
   acceptRequiresApproval: boolean;
@@ -92,8 +101,13 @@ export function readMandate(mandate: ConfirmedMandate): MandateView {
     .filter((pkg) => terms.has(pkg.termId) && (pkg.value.type === "money" || pkg.value.type === "quantity"))
     .reduce<OfferTerm | undefined>((best, pkg) => (best === undefined || rank(pkg) > rank(best) ? pkg : best), undefined);
 
+  const pricedInMoney = defaultPackage.some((pkg) => pkg.value.type === "money");
+  const openPrice = side !== null && !pricedInMoney ? mandate.terms.find((t) => t.valueType === "money") : undefined;
+  const unpriced = openPrice ? { termId: openPrice.id, name: openPrice.name, currency: openPrice.currency } : null;
+
   let negotiable: NegotiableTerm | null = null;
-  for (const pkg of main ? [main] : []) {
+  // With the price still open, a quantity or a date next to it is a requirement, never what is bargained over.
+  for (const pkg of main && !unpriced ? [main] : []) {
     const term = terms.get(pkg.termId);
     if (!term || (pkg.value.type !== "money" && pkg.value.type !== "quantity")) continue;
     const bounds = boundsOf(term.id);
@@ -134,10 +148,13 @@ export function readMandate(mandate: ConfirmedMandate): MandateView {
     counterpartyId: counterparty.id,
     principalRole: principal.role,
     counterpartyRole: counterparty.role,
+    principalName: principal.name?.trim() || null,
+    subject: mandate.subject?.trim() || null,
     principalSide: mandate.principalSide ?? (negotiable?.direction === "down" ? "pays" : negotiable ? "receives" : null),
     terms,
     defaultPackage,
     negotiable,
+    unpriced,
     fixedRules,
     acceptRequiresApproval: authority.accept() !== "autonomous",
     authority,
@@ -160,9 +177,11 @@ export function formatValue(value: Value, locale: string): string {
   switch (value.type) {
     case "money":
       return value.currency
-        ? new Intl.NumberFormat(locale, { style: "currency", currency: value.currency, maximumFractionDigits: 0 }).format(value.amount)
+        ? new Intl.NumberFormat(locale, { style: "currency", currency: value.currency, ...(Number.isInteger(value.amount) ? { maximumFractionDigits: 0 } : { minimumFractionDigits: 2, maximumFractionDigits: 2 }) }).format(value.amount)
         : new Intl.NumberFormat(locale).format(value.amount);
     case "quantity":
+      // A share of something ("half in advance") has no unit and lies between nothing and all of it.
+      if ((!value.unit || /\b(?:portion|fraction|share|ratio|part)\b|^of\b/i.test(value.unit)) && value.amount > 0 && value.amount < 1) return new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 1 }).format(value.amount);
       return `${new Intl.NumberFormat(locale).format(value.amount)}${value.unit ? ` ${value.unit}` : ""}`;
     case "boolean":
       return value.value ? "Yes" : "No";

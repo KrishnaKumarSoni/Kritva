@@ -33,13 +33,22 @@ export function introduction(view: MandateView, publicPrincipalName?: string): s
  * Complete terms read naturally: amounts as they are, "no <term>" for a false yes/no term, and
  * "<term> <value>" for the rest. Built only from the checked terms.
  */
-export function speakTerms(view: MandateView, terms: OfferTerm[], locale: string): string {
+/** The subject inside a sentence: an ordinary first word loses its capital, names and model codes stay as written. */
+export function subjectInSentence(subject: string): string {
+  const [first = "", ...rest] = subject.split(/\s+/);
+  const ordinary = /^\p{Lu}[\p{Ll}-]*$/u.test(first) && !rest.some((word) => /^\p{Lu}/u.test(word));
+  return ordinary ? subject.charAt(0).toLowerCase() + subject.slice(1) : subject;
+}
+
+export function speakTerms(view: MandateView, terms: OfferTerm[], locale: string, english = true): string {
   const parts = orderTerms(view, terms).map((t) => {
     const name = view.terms.get(t.termId)?.name ?? t.termId;
     if (t.value.type === "money") return formatValue(t.value, locale);
     if (t.value.type === "boolean") return t.value.value ? name : `no ${name}`;
     return `${name} ${formatValue(t.value, locale)}`;
   });
+  // Inside a sentence of another language, commas join the terms: no English glue.
+  if (!english) return parts.join(", ");
   return parts.length <= 1 ? (parts[0] ?? "") : parts.length === 2 ? `${parts[0]} and ${parts[1]}` : `${parts.slice(0, -1).join(", ")}, and ${parts.at(-1)}`;
 }
 
@@ -67,7 +76,21 @@ export function templateReply(view: MandateView, plan: Plan, locale: string, sub
   const budget = n && plan.statedBudget !== undefined ? formatValue(numericValue(n, plan.statedBudget), locale) : null;
   const parts: string[] = [];
   if (plan.introduce) parts.push(introduction(view, publicPrincipalName));
-  if (plan.opening && plan.outbound) return clean([...parts, "I'm calling about your interest in what's on offer. Is now a good time to talk?"].join(" "));
+  const who = publicPrincipalName || principal;
+  const about = subject ? `the ${subject.replace(/^the\s+/i, "")}` : null;
+  // Why Kritva rang: the item is theirs when the principal pays, and the principal's when they receive.
+  const purpose = view.principalSide === "pays"
+    ? `I'm calling about ${about ?? "what you have on offer"}. ${cap(who)} is interested.`
+    : `I'm calling about ${about ?? "something"} ${who} has on offer.`;
+  if (plan.opening && plan.outbound) return clean([...parts, plan.calledBefore ? purpose.replace("I'm calling", "I'm calling back") : purpose, "Is now a good time to talk?"].join(" "));
+  if (plan.badTime) return clean([...parts, "No problem, sorry to catch you at a bad time. Thank you, bye!"].join(" "));
+  if (plan.farewell) return clean([...parts, "Thank you for your time. Bye!"].join(" "));
+  if (plan.willCheck) {
+    const what = plan.willCheck.length > 0 ? `about ${joinNames(plan.willCheck)} ` : "";
+    return clean([...parts, `I'll check with ${who} ${what}and get back to you.`, plan.endCall ? "Thank you for your time. Bye!" : "Is that all right?"].join(" "));
+  }
+  if (plan.lead) parts.push(purpose);
+  if (plan.lead === "our_price") return clean([...parts, `It's ${formatValue(numericValue(n!, plan.referenceAmount!), locale)}. Would you be interested?`].join(" "));
   if (plan.opening) return clean([...parts, "What would you like to discuss?"].join(" "));
   if (plan.acknowledge) parts.push(plan.acknowledge);
   if (plan.listingAvailable === true) parts.push("Yes, it's still available.");
@@ -157,14 +180,14 @@ export function templateReply(view: MandateView, plan: Plan, locale: string, sub
       break;
     case "state_final_terms":
       if (plan.followUp?.step === "approved") {
-        parts.push(`${plan.followUp.expired ? "" : "Good news, "}${plan.followUp.expired ? cap(principal) : principal} has confirmed ${speakTerms(view, plan.offer!.terms, locale)}. Is that still good for you?`);
+        parts.push(`${plan.followUp.expired ? "" : "Good news, "}${plan.followUp.expired ? cap(principal) : principal} has confirmed ${speakTerms(view, plan.offer!.terms, locale)}.${plan.alsoAgreed?.length ? ` That's a yes to what you asked for too: ${plan.alsoAgreed.join("; ")}.` : ""} Is that still good for you?`);
         break;
       }
       if (plan.followUp?.step === "countered") {
-        parts.push(`${cap(principal)} can do ${speakTerms(view, plan.offer!.terms, locale)}. Would that work for you?`);
+        parts.push(`${cap(principal)} can do ${speakTerms(view, plan.offer!.terms, locale)}${plan.notIncluded?.length ? `, but without this: ${plan.notIncluded.join("; ")}` : ""}. Would that work for you?`);
         break;
       }
-      parts.push(`Just to confirm the full terms${subject ? ` for the ${subject.toLowerCase()}` : ""}: ${speakTerms(view, plan.offer!.terms, locale)}. Is that what you're agreeing to?`);
+      parts.push(`Just to confirm the full terms${subject ? ` for the ${subjectInSentence(subject.replace(/^the\s+/i, ""))}` : ""}: ${speakTerms(view, plan.offer!.terms, locale)}. Is that what you're agreeing to?`);
       break;
     case "request_approval":
       if (plan.followUp?.step === "close") {
@@ -180,7 +203,7 @@ export function templateReply(view: MandateView, plan: Plan, locale: string, sub
       else if (plan.notice !== "check_with_principal") parts.push(`I'm still waiting to hear from ${principal}.`);
       break;
     case "confirm_agreement":
-      parts.push(`${plan.approvalGranted ? "That's approved. " : ""}We're agreed on ${speakTerms(view, plan.offer!.terms, locale)}${subject ? ` for the ${subject.charAt(0).toLowerCase()}${subject.slice(1)}` : ""}.`);
+      parts.push(`${plan.approvalGranted ? "That's approved. " : ""}We're agreed on ${speakTerms(view, plan.offer!.terms, locale)}${subject ? ` for the ${subjectInSentence(subject.replace(/^the\s+/i, ""))}` : ""}.`);
       break;
     case "closed":
       parts.push("Those terms are already agreed.");
@@ -190,8 +213,11 @@ export function templateReply(view: MandateView, plan: Plan, locale: string, sub
   }
   if (plan.questions.length > 0 && plan.move !== "closed") {
     // Say what is confirmed, then be plain that nothing beyond it is: never a bare "I don't know".
-    const facts = view.publicFacts.slice(0, 3);
-    if (facts.length > 0) {
+    // Reading back the terms is no place for the listing.
+    const facts = plan.move === "state_final_terms" ? [] : view.publicFacts.slice(0, 3);
+    if (plan.unresolved.length > 0) {
+      // Already said above that it isn't confirmed and can be asked.
+    } else if (facts.length > 0) {
       for (const fact of facts) parts.push(/[.!?]$/.test(fact) ? fact : `${fact}.`);
       parts.push(`I don't have anything beyond that confirmed, so I can check with ${principal}.`);
     } else {
@@ -200,7 +226,7 @@ export function templateReply(view: MandateView, plan: Plan, locale: string, sub
   }
   if (clarifying) parts.push(clarifying);
   if (plan.ask) parts.push(plan.ask.text);
-  if (parts.length === 0 || (parts.length === 1 && plan.introduce)) parts.push("What would you like to know?");
+  if (parts.length === 0 || (parts.length === 1 && plan.introduce)) parts.push(plan.outbound ? "So, what do you think?" : "What would you like to know?");
   return clean(parts.join(" "));
 }
 
@@ -213,6 +239,7 @@ export function clean(text: string): string {
   return text
     .replace(/\s*[\u2014\u2013]\s*/g, ", ")
     .replace(/,\s*,/g, ",")
+    .replace(/,\s*(?=[.?!।]\s*$)/u, "")
     .replace(/\s+([.,?!])/g, "$1")
     .replace(/\s{2,}/g, " ")
     .trim();

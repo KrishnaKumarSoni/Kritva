@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
 import { motion, useReducedMotion } from "motion/react";
 import { api, ApiError, type BuyerView, type Decision, type LibrarySummary, type NegotiationLogRow, type OperatorView, type TermValue } from "./api.ts";
-import { NegotiationLog, howOf, whoOf } from "./NegotiationLog.tsx";
+import { needsPrincipal, NegotiationLog, howOf, whoOf } from "./NegotiationLog.tsx";
 import { Chat } from "./Chat.tsx";
 import { InsightsPanel } from "./InsightsPanel.tsx";
 import { DealsPage } from "./DealsPage.tsx";
@@ -138,7 +138,7 @@ export function App() {
   const loadSidebar = useCallback(() => {
     api.library.list().then(setDeals, () => undefined);
     api.negotiations().then((rows) => {
-      const waiting = rows.filter((r) => r.status === "awaiting_approval");
+      const waiting = rows.filter(needsPrincipal);
       setNeedsYou(waiting.length);
       const byDeal = new Map<string, number>();
       for (const r of waiting) if (r.mandate.id) byDeal.set(r.mandate.id, (byDeal.get(r.mandate.id) ?? 0) + 1);
@@ -440,7 +440,7 @@ export function App() {
                 <span className="nav-icon">{item.icon}</span>
                 <span className="nav-label">{item.label}</span>
                 {item.badge !== null && (
-                  <span className="nav-badge tabular" aria-label={`${item.badge} need your approval`}>
+                  <span className="nav-badge tabular" aria-label={`${item.badge} ${item.badge === 1 ? "needs" : "need"} you`}>
                     {item.badge}
                   </span>
                 )}
@@ -463,7 +463,7 @@ export function App() {
                         </span>
                         <span className="nav-sub-label">{d.title}</span>
                         {waiting > 0 && (
-                          <span className="nav-sub-count tabular" aria-label={`${waiting} waiting for your approval`}>
+                          <span className="nav-sub-count tabular" aria-label={`${waiting} waiting for you`}>
                             {waiting}
                           </span>
                         )}

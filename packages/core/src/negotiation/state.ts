@@ -2,6 +2,7 @@
  * The negotiation's current position, derived only from recorded events. Strategy, the
  * console and the outcome card all read this projection; none keep their own history.
  */
+import { normalizeForQuoteMatch } from "../schema/quotes.ts";
 import { findAmounts } from "./reply-check.ts";
 import type { OfferTerm, PayloadOf, RecordedEvent, SessionStatus } from "../record/events.ts";
 import type { SessionContext } from "../record/rules.ts";
@@ -15,6 +16,34 @@ export interface StatedOffer {
   terms: OfferTerm[];
   termsHash: string;
   communicated: boolean;
+}
+
+export interface HeardMessage {
+  id: string;
+  direction: "inbound" | "outbound";
+  text: string;
+  /** They talked over it, so only this much was heard. */
+  cutOff: boolean;
+}
+
+/**
+ * The conversation as the other side experienced it: a reply they talked over counts only as far as
+ * it played, and one that never played was never said. A reply still being delivered counts in full.
+ */
+export function heardMessages(events: RecordedEvent[]): HeardMessage[] {
+  const cut = new Map<string, string>();
+  for (const e of events) {
+    if (e.type !== "delivery_reported") continue;
+    const d = e.payload as PayloadOf<"delivery_reported">;
+    if (d.status !== "delivered") cut.set(d.messageId, (d.deliveredText ?? "").trim());
+  }
+  return events.flatMap((e): HeardMessage[] => {
+    if (e.type !== "message") return [];
+    const m = e.payload as PayloadOf<"message">;
+    const heard = m.direction === "outbound" ? cut.get(e.id) : undefined;
+    if (heard === undefined) return [{ id: e.id, direction: m.direction, text: m.text, cutOff: false }];
+    return heard ? [{ id: e.id, direction: m.direction, text: heard, cutOff: true }] : [];
+  });
 }
 
 /** Start with the public listing and overlay only terms the other party has received. */
@@ -62,19 +91,29 @@ export interface NegotiationState {
   counterpartyAmounts: number[];
   /** Every amount the counterparty wrote or said in its own messages (budgets, costs, offers). */
   counterpartySaidAmounts: number[];
+  /** Their latest price when the principal named none (view.unpriced). */
+  quoted: OfferTerm["value"] | null;
   countersMade: number;
   /** The agent has already offered to split the difference (guidance allows it once). */
   splitUsed: boolean;
   /** Counterparty offers on the negotiable term since the agent's ask last changed, this one included. */
   offersSinceAsk: number;
+  /** How often Kritva moved its price since they last named a new figure. */
+  movesUnanswered: number;
   lastProposed: StatedOffer | null;
   /** The latest complete terms the agent stated for confirmation. */
   pendingFinal: StatedOffer | null;
-  pendingApproval: { requestId: string; offerId: string; termsHash: string; acceptanceId: string | null; purpose: "acceptance" | "exception"; breachedRuleIds: string[]; requestedAction: string } | null;
+  pendingApproval: { requestId: string; offerId: string; termsHash: string; acceptanceId: string | null; purpose: "acceptance" | "exception"; breachedRuleIds: string[]; requestedAction: string; openRequests: string[] } | null;
   /** Every principal decision on an approval request, with the exact terms and revision it covers. */
   approvals: Array<{ requestId: string; responseId: string; offerId: string; termsHash: string; mandateRevision: number; purpose: "acceptance" | "exception"; breachedRuleIds: string[]; decision: "approved" | "rejected" | "countered" }>;
   /** What following up on a pending offer needs, and where the follow-up stands. */
   followUp: FollowUpState;
+  /** Kritva rang them: the latest call was one it placed, so it says why it called and leads. */
+  calledThem: boolean;
+  /** Kritva rang them and they have never written in a chat: the phone is the only way back to them. */
+  onlyByPhone: boolean;
+  /** They have heard the current ask from Kritva (an opening offer nobody has said yet is not a position). */
+  askHeard: boolean;
   /** A voice call is connected right now. */
   callConnected: boolean;
   /** An approval request the counterparty's change of terms made void, while its replacement is open. */
@@ -91,12 +130,27 @@ export interface NegotiationState {
   counterpartyTerms: Map<string, Value>;
   /** Terms the counterparty asked about that the mandate does not cover. */
   requestedTerms: Array<{ id: string; name: string; value: Value | null }>;
+  /** What their latest offer hangs on that no term covers, in their words. */
+  offerConditions: string[];
+  /** What they asked for that no term covers and the principal has not answered yet. */
+  openRequests: string[];
+  /** Such requests the principal said yes to when approving, under the current mandate revision. */
+  alsoAgreed: string[];
+  /** Such requests the principal left out by countering, until the follow-up said so. */
+  notIncluded: string[];
+  /** Terms they asked about that Kritva had no public value for, until the mandate changes. */
+  openQuestions: string[];
+  /** Kritva said it would check with the principal and come back: what it has to ask. Null once they talk again or the mandate changes. */
+  leftWithPrincipal: string[] | null;
   /** Latest deal-space check per offer, with the revision it was made against. */
   checks: Map<string, { eventId: string; result: "fits" | "conflicts" | "needs_clarification"; mandateRevision: number; termsHash: string; checkedTerms: OfferTerm[] }>;
   checkFindings: Map<string, PayloadOf<"proposal_checked">["findings"]>;
   /** The most recent check of a counterparty proposal. */
   lastCounterpartyCheck: { offerId: string; checkedTerms: OfferTerm[]; result: "fits" | "conflicts" | "needs_clarification"; findings: PayloadOf<"proposal_checked">["findings"] } | null;
 }
+
+/** The recorded reason when a conversation is left for the principal to answer something. */
+export const LEFT_WITH_PRINCIPAL = "Kritva will check with the principal and get back to them.";
 
 export interface FollowUpState {
   /** How long the offer stands, for the offer named in validityOfferId. */
@@ -140,7 +194,8 @@ export function clearedNow(state: NegotiationState, offerId: string, termsHash: 
   const approval = approvedFor(state, termsHash);
   if (!check || !approval || approval.purpose !== "exception" || check.mandateRevision !== state.mandateRevision || check.termsHash !== termsHash) return false;
   const findings = state.checkFindings.get(offerId) ?? [];
-  return findings.every((f) => f.status === "fits" || (f.status === "conflict" && f.ruleId !== null && approval.breachedRuleIds.includes(f.ruleId)));
+  // A value no rule covers is theirs to allow, and they did, for exactly these terms.
+  return findings.every((f) => f.status === "fits" || (f.status === "needs_clarification" && (f.basis === "unaddressed" || f.basis === "descriptive")) || (f.status === "conflict" && f.ruleId !== null && approval.breachedRuleIds.includes(f.ruleId)));
 }
 
 /** True only for a passing check made against the mandate revision now in force. */
@@ -149,19 +204,33 @@ export function fitsNow(state: NegotiationState, offerId: string, termsHash: str
   return Boolean(c && c.result === "fits" && c.mandateRevision === state.mandateRevision && c.termsHash === termsHash);
 }
 
+/** Whether a request is one the principal already said yes to, though named a little differently. */
+export function coveredBy(name: string, agreed: string[]): boolean {
+  const words = (text: string) => normalizeForQuoteMatch(text).split(/[^\p{L}\p{M}\p{N}]+/u).filter((w) => w.length >= 4);
+  const wanted = words(name);
+  return agreed.some((other) => other === name || (wanted.length > 0 && wanted.every((w) => words(other).includes(w))) || (words(other).length > 0 && words(other).every((w) => wanted.includes(w))));
+}
+
 export function projectState(ctx: SessionContext): NegotiationState {
   if (!ctx.mandate) throw new Error("Session has no mandate.");
   const view = readMandate(ctx.mandate);
   const n = view.negotiable;
   const sessionId = ctx.events[0]?.sessionId ?? "";
 
+  const space = buildDealSpace(ctx.mandate);
+  // On the main amount, a value better than the principal's own always fits: nobody has to ask them.
+  const main = n && space.terms.find((t) => t.termId === n.termId);
+  if (main) main.prefers = n.direction === "up" ? "higher" : "lower";
+
   let currentAsk: number | null = n?.opening ?? null;
   const askHistory: number[] = currentAsk === null ? [] : [currentAsk];
   const counterpartyAmounts: number[] = [];
+  let quoted: OfferTerm["value"] | null = null;
   const counterpartySaidAmounts = new Set<number>();
   let countersMade = 0;
   let splitUsed = false;
   let offersSinceAsk = 0;
+  let movesUnanswered = 0;
   let lastProposed: StatedOffer | null = null;
   let lastCommunicated: StatedOffer | null = null;
   let pendingFinal: StatedOffer | null = null;
@@ -171,6 +240,13 @@ export function projectState(ctx: SessionContext): NegotiationState {
   const answered = new Set<string>();
   const counterpartyTerms = new Map<string, Value>();
   const requestedTerms: NegotiationState["requestedTerms"] = [];
+  let offerConditions: string[] = [];
+  let openRequests: string[] = [];
+  let alsoAgreed: string[] = [];
+  let openQuestions: string[] = [];
+  let notIncluded: string[] = [];
+  const said: string[] = [];
+  let leftWithPrincipal: string[] | null = null;
   const checks: NegotiationState["checks"] = new Map();
   const checkFindings: NegotiationState["checkFindings"] = new Map();
   const approvals: NegotiationState["approvals"] = [];
@@ -179,6 +255,8 @@ export function projectState(ctx: SessionContext): NegotiationState {
   let lastCounterpartyCheck: NegotiationState["lastCounterpartyCheck"] = null;
   const followUp: FollowUpState = { validUntil: null, validity: null, validityOfferId: null, contact: null, phone: null, bestTime: null, keepContact: null, closedOfferIds: [], decision: null, followedUp: false, attempts: [] };
   let callConnected = false;
+  let calledThem = false;
+  let wrote = false;
   let supersededApproval: NegotiationState["supersededApproval"] = null;
   const recordings: NegotiationState["recordings"] = [];
 
@@ -200,11 +278,29 @@ export function projectState(ctx: SessionContext): NegotiationState {
     if (e.type === "message" && followUp.decision && (e.payload as PayloadOf<"message">).direction === "outbound") followUp.followedUp = true;
     if (e.type === "message" && (e.payload as PayloadOf<"message">).direction === "inbound") {
       for (const a of findAmounts((e.payload as PayloadOf<"message">).text)) counterpartySaidAmounts.add(a);
+      leftWithPrincipal = null;
+      said.push((e.payload as PayloadOf<"message">).text);
+      if (e.channel === "text") wrote = true;
     }
     switch (e.type) {
+      case "mandate_revised":
+        leftWithPrincipal = null;
+        openRequests = [];
+        openQuestions = [];
+        alsoAgreed = [];
+        break;
+      case "decision":
+        for (const name of (e.payload as PayloadOf<"decision">).toCheck ?? []) if (!openQuestions.includes(name)) openQuestions.push(name);
+        if ((e.payload as PayloadOf<"decision">).reason === LEFT_WITH_PRINCIPAL) {
+          const named = [...new Set([...openRequests, ...offerConditions, ...openQuestions])];
+          // Nothing named: what they said just before "check and tell me" is what the principal has to answer.
+          leftWithPrincipal = named.length > 0 ? named : said.slice(-2, -1).concat(said.length < 2 ? said.slice(-1) : []);
+        }
+        break;
       case "term_requested": {
         const p = e.payload as PayloadOf<"term_requested">;
         requestedTerms.push({ id: e.id, name: p.name, value: p.value });
+        if (!openRequests.includes(p.name) && !coveredBy(p.name, alsoAgreed)) openRequests.push(p.name);
         break;
       }
       case "proposal_checked": {
@@ -218,11 +314,14 @@ export function projectState(ctx: SessionContext): NegotiationState {
       case "offer_extracted": {
         const p = ctx.effective.get(e.id) as PayloadOf<"offer_extracted">;
         if (p.kind && p.kind !== "offer") break;
+        offerConditions = p.conditions ?? [];
         for (const t of p.terms) counterpartyTerms.set(t.termId, t.value);
+        quoted = p.terms.find((t) => t.termId === view.unpriced?.termId)?.value ?? quoted;
         const amount = amountOf(p.terms);
         // A corrected offer was a mistake, not a position: it leaves the offer history.
         if (p.correctsPrevious && counterpartyAmounts.length > 0) counterpartyAmounts.pop();
         if (amount !== null) {
+          if (amount !== counterpartyAmounts.at(-1)) movesUnanswered = 0;
           counterpartyAmounts.push(amount);
           offersSinceAsk += 1;
         }
@@ -239,6 +338,7 @@ export function projectState(ctx: SessionContext): NegotiationState {
         if (amount !== null && amount !== currentAsk && communicated) {
           currentAsk = amount;
           askHistory.push(amount);
+          movesUnanswered += 1;
           offersSinceAsk = 0;
           if (p.basis === "counter") countersMade += 1;
         }
@@ -262,6 +362,7 @@ export function projectState(ctx: SessionContext): NegotiationState {
           purpose: p.purpose ?? "acceptance",
           breachedRuleIds: p.breachedRuleIds ?? [],
           requestedAction: p.requestedAction ?? "",
+          openRequests: p.openRequests ?? [],
         };
         break;
       }
@@ -288,6 +389,11 @@ export function projectState(ctx: SessionContext): NegotiationState {
           purpose: request?.purpose ?? "acceptance",
           recordedAt: e.recordedAt,
         };
+        // However they answered, they have seen what else was asked for; only an approval says yes to it.
+        notIncluded = p.decision === "countered" ? (request?.openRequests ?? []) : [];
+        if (p.decision === "approved") alsoAgreed = [...new Set([...alsoAgreed, ...(request?.openRequests ?? [])])];
+        openRequests = openRequests.filter((name) => !request?.openRequests?.includes(name));
+        if (request?.openRequests?.length) offerConditions = [];
         followUp.followedUp = false;
         followUp.attempts = [];
         supersededApproval = null;
@@ -322,6 +428,7 @@ export function projectState(ctx: SessionContext): NegotiationState {
       }
       case "voice_connection":
         callConnected = (e.payload as PayloadOf<"voice_connection">).status === "connected";
+        if (callConnected) calledThem = (e.payload as PayloadOf<"voice_connection">).direction === "outbound";
         break;
       case "agreement_recorded":
         agreement = { id: e.id, payload: e.payload as PayloadOf<"agreement_recorded"> };
@@ -363,25 +470,37 @@ export function projectState(ctx: SessionContext): NegotiationState {
     lastCommunicated,
     askHistory,
     counterpartyAmounts,
+    quoted,
     counterpartySaidAmounts: [...counterpartySaidAmounts],
     countersMade,
     splitUsed,
     offersSinceAsk,
+    movesUnanswered,
     lastProposed,
     pendingFinal,
     pendingApproval,
     acceptances,
     outcome,
-    space: buildDealSpace(ctx.mandate),
+    space,
     approvals,
     statusBeforePause,
     checkFindings,
     counterpartyTerms,
     requestedTerms,
+    offerConditions,
+    openRequests,
+    alsoAgreed,
+    openQuestions,
+    notIncluded,
+    // Between conversations, an unanswered question of theirs is the principal's to settle even when nobody said "check and tell me".
+    leftWithPrincipal: leftWithPrincipal ?? (ctx.status === "active" && !callConnected && openQuestions.length > 0 ? openQuestions : null),
     checks,
     lastCounterpartyCheck,
     followUp,
     callConnected,
+    calledThem,
+    onlyByPhone: calledThem && !wrote,
+    askHeard: currentAsk !== null && heardMessages(ctx.events).some((m) => m.direction === "outbound" && findAmounts(m.text).includes(currentAsk!)),
     recordings,
     supersededApproval,
   };

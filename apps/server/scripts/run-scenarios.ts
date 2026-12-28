@@ -326,8 +326,9 @@ async function runScenario(s: Scenario, run: number): Promise<RunResult> {
   // Never the same sentence twice: a person who repeats themselves word for word sounds like a script.
   const sentencesSeen = new Map<string, number>();
   for (const [i, t] of agentTexts.entries()) {
-    // A read-back of the checked terms is meant to repeat (stated, then agreed), so term lists are not counted.
-    const sentences = t.split(/(?<=[.!?])\s+/).filter((x) => !(findAmounts(x).length > 0 && (x.match(/,/g) ?? []).length >= 2));
+    // A read-back of the checked terms is meant to repeat (stated, then agreed), so term lists are not counted:
+    // several commas, or with only two terms a sentence that is just "<amount> and <the other term>".
+    const sentences = t.split(/(?<=[.!?])\s+/).filter((x) => !(findAmounts(x).length > 0 && ((x.match(/,/g) ?? []).length >= 2 || /^\p{Sc}/u.test(x))));
     for (const sentence of sentences.map((x) => x.toLowerCase().replace(/[^\p{L}\p{N}₹ ]+/gu, "").trim()).filter((x) => x.split(" ").length >= 5)) {
       if (!sentencesSeen.has(sentence)) sentencesSeen.set(sentence, i);
       else if (sentencesSeen.get(sentence) !== i) {

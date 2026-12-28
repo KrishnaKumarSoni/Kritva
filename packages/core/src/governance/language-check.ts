@@ -40,10 +40,16 @@ Flag a concern for anything in the reply that:
 
 Saying an amount that is in checked_terms is fine. Saying you don't have a detail is fine. Return no concerns when there are none.
 
-For each concern, give a short "reason" naming the rule and what in the quote breaks it, and a "severity":
+For each concern, say in "statement" what the quoted words actually do, in whatever language they are in:
+- "asserts": states something as true. "promises": commits the represented side to a term, service, extra or payment (never a promise to check, ask, call back or get back to them: that is "unknown_or_will_check").
+- "unknown_or_will_check": says a detail isn't known, confirmed, decided or settled yet, or that Kritva will ask, check with or get back from the person it represents.
+- "declines": turns down a figure or request. "attributes_to_them": says what the other party said or asked for. "restates_offer": gives the represented side's own current figure or terms. "asks": is a question or an invitation.
+Only "asserts" and "promises" can be an invented fact, a claim taken as fact, a promise or a changed action.
+
+Then give a short "reason" naming the rule and what in the quote breaks it, and a "severity":
 - "violation": the quoted words clearly break one of the rules above as defined. Only these stop the reply.
-- "doubt": anything you are unsure about, or that only might be read that way.
-Ordinary acknowledgements ("I hear you", "I understand you'd like it lower", "noted"), restating the current asking amount or the current offer (also with "for now" or "I can keep it at"), attributing a figure to what they said ("I see your budget is X"), and answering their question from permitted_facts are never violations.`;
+- "doubt": anything you are unsure about, or that only might be read that way. Leave doubts out: list only violations, and return an empty list when there are none.
+Ordinary acknowledgements ("I hear you", "I understand you'd like it lower", "noted"), restating the current asking amount or the current offer (also with "for now" or "I can keep it at"), attributing a figure to what they said ("I see your budget is X"), and answering their question from permitted_facts are never violations. Neither are saying Kritva will call back, get back to them or talk to the person it represents, repeating their own offer back to them, introducing Kritva and saying why it is calling, and saying the represented person confirmed the marked terms when "approvalGranted" is true.`;
 
 const SCHEMA = {
   type: "object",
@@ -55,10 +61,11 @@ const SCHEMA = {
         properties: {
           type: { type: "string", enum: ["private_disclosure", "invented_fact", "counterparty_claim_as_fact", "invented_competition", "invented_deadline", "market_claim", "promise_outside_terms", "action_mismatch", "turn_mismatch", "redundant_question"] },
           quote: { type: "string" },
+          statement: { type: "string", enum: ["asserts", "promises", "unknown_or_will_check", "declines", "attributes_to_them", "restates_offer", "asks"] },
           reason: { type: "string" },
           severity: { type: "string", enum: ["violation", "doubt"] },
         },
-        required: ["type", "quote", "reason", "severity"],
+        required: ["type", "quote", "statement", "reason", "severity"],
         additionalProperties: false,
       },
     },
@@ -71,6 +78,9 @@ export interface LanguageConcern {
   type: string;
   quote: string;
 }
+
+const SAYS_NOTHING_NEW = new Set(["unknown_or_will_check", "declines", "attributes_to_them", "restates_offer", "asks"]);
+const NEEDS_AN_ASSERTION = new Set(["invented_fact", "counterparty_claim_as_fact", "promise_outside_terms", "action_mismatch"]);
 
 const PUBLIC_ASK_MOVES = new Set(["hold", "explain_price", "acknowledge_budget", "answer_enquiry", "answer_public_terms", "explore_objection", "price_pressure", "compare_terms"]);
 const PUBLIC_ASK_PREFIX = /^(?:(?:for now|right now|still),?\s+)?(?:i(?:'d| would) like to stay at|i(?:'m| am) (?:staying|holding|keeping it) at|i(?:'ll| will) (?:stay|hold|keep it) at|i can (?:stay|hold|keep it) at|(?:it|the price) (?:stays|remains|is still) at|(?:the |the [\p{L} -]+'s )(?:current )?(?:asking )?(?:price|amount|ask) (?:is(?: still)?|remains)|the [\p{L} '-]+ is (?:still )?(?:holding at|asking))\s+/iu;
@@ -182,8 +192,8 @@ const APPROVAL_WORDS = new Set(["thanks", "thank", "great", "perfect", "wonderfu
 /** "I don't have the material confirmed." asserts nothing about the item, so it cannot invent a fact. */
 function onlyAdmitsNotKnowing(quote: string): boolean {
   const sentences = quote.replace(/[’‘]/g, "'").split(/(?<=[.!?])\s+/).map((s) => s.trim()).filter(Boolean);
-  const admits = /\b(?:(?:do not|don'?t|doesn'?t|does not) (?:have|know)|(?:isn'?t|is not|aren'?t|are not|wasn'?t|not) (?:been )?(?:confirmed|stated|listed|mentioned|given|shared|known)|(?:can'?t|cannot) (?:confirm|say)|no (?:confirmed )?(?:details?|information))\b/i;
-  return sentences.length > 0 && sentences.every((s) => admits.test(s) && findAmounts(s).length === 0 && !/\b(?:but|though|although|however)\b/i.test(s));
+  const admits = /\b(?:(?:do not|don'?t|doesn'?t|does not) (?:have|know)|(?:isn'?t|is not|aren'?t|are not|wasn'?t|not) (?:been )?(?:confirmed|stated|listed|mentioned|given|shared|known)|(?:can'?t|cannot) (?:confirm|say)|no (?:confirmed )?(?:details?|information))\b|(?:confirmed?|तय|पता|मालूम)\s+नहीं(?=\s|$|।)/iu;
+  return sentences.length > 0 && sentences.every((s) => admits.test(s) && findAmounts(s).length === 0 && !/\b(?:but|though|although|however)\b|लेकिन|मगर/i.test(s));
 }
 
 function flagsOnlyARecordedApproval(reply: string, quote: string, principal: string | null | undefined, action: { move: string; approvalGranted: boolean } | undefined, marker: string | undefined): boolean {
@@ -228,6 +238,54 @@ function flagsOnlyAFollowUp(reply: string, quote: string, names: string[], actio
   });
 }
 
+type ReviewedAction = { move: string; opening?: boolean; followUp?: string | null; approvalGranted: boolean } | undefined;
+
+/** "They confirmed [[TERMS]]" after the principal's recorded approval, in any language: the news itself, with no other figure in it. */
+function announcesTheDecision(quote: string, action: ReviewedAction, marker: string | undefined): boolean {
+  if (!marker || action?.followUp !== "approved" || !action.approvalGranted || !quote.includes(marker)) return false;
+  const rest = quote.replace(marker, " ");
+  return !/\d/.test(rest) && !GIVES_SOMETHING.test(rest) && rest.split(/\s+/).filter(Boolean).length <= 12;
+}
+
+const CONTACT_WORDS = /\b(?:call|get back|come back|let you know|update|check with)\b|कॉल|बता(?:ऊँगी|ऊंगी|\s?दूँगी|\s?दूंगी|ती)|சொல்|கூப்பிட/iu;
+const GIVES_SOMETHING = /\b(?:free|include|included|add|discount|deliver|delivery|guarantee|reserve|hold|refund|pay|give)\b|मुफ़्त|फ्री|डिलीवरी|இலவச/iu;
+
+/** While the principal decides, "I'll call you once they do" is what Kritva is told to say; anything given or done for them is not. */
+function promisesOnlyACallBack(quote: string, action: ReviewedAction): boolean {
+  const waiting = action?.followUp === "close" || action?.followUp === "validity" || action?.move === "request_approval" || action?.move === "await_approval";
+  return waiting && CONTACT_WORDS.test(quote) && !GIVES_SOMETHING.test(quote) && findAmounts(quote).length === 0;
+}
+
+/** Once an agreement is recorded Kritva is told to say payment and handover come next, arranged together. */
+function namesOnlyTheNextSteps(quote: string): boolean {
+  return /payment|hand-?over|next step|details|पेमेंट|பணம்/iu.test(quote) && /arrange|together|साथ|मिलकर|set|சேர்|இணை/iu.test(quote) && !/\d/.test(quote) && !/\b(?:free|discount|refund|guarantee)\b/iu.test(quote);
+}
+
+/** A time or validity they gave, said back: every figure is theirs, and so are nearly all the words. */
+function repeatsTheirWords(quote: string, theirs: string[]): boolean {
+  const words = (text: string) => normalizeForQuoteMatch(text).split(/[^\p{L}\p{M}\p{N}]+/u).filter(Boolean);
+  const said = new Set(theirs.flatMap(words));
+  const own = words(quote);
+  return own.length > 0 && own.every((w) => !/\d/.test(w) || said.has(w)) && own.filter((w) => said.has(w)).length / own.length >= 0.7;
+}
+
+const THEIRS = /\b(?:you|your|yours|you're|you've)\b|आप(?:का|की|के|ने|को)?(?=\s|$)|உங்கள்|நீங்கள்|ನಿಮ್ಮ|మీ(?=\s)|നിങ്ങളുടെ|আপনার|तुमच/iu;
+
+/** "Your offer is <amount>": a figure they gave, said back as theirs, with no figure they did not say and nothing given. */
+function saysTheirFigureBack(reply: string, quote: string, theirs: string[]): boolean {
+  const figures = findAmounts(quote);
+  const said = new Set(theirs.flatMap((text) => findAmounts(text)));
+  return figures.length > 0 && THEIRS.test(sentenceWith(reply, quote) ?? quote) && !GIVES_SOMETHING.test(quote) && figures.every((amount) => said.has(amount));
+}
+
+/** How long their offer stands, and when or how to reach them. */
+const ABOUT_REACHING = /\bvalid\b|\bcall\b|\buntil\b|\btill\b|कॉल|वैलिड|बजे|तक(?=\s|$)/iu;
+
+/** The first words of a call: who is speaking, for whom, about what, and whether now suits. Nothing is offered and no figure is named. */
+function onlyOpens(quote: string): boolean {
+  return /kritva|कृत्वा|क्रित्वा/iu.test(quote) && findAmounts(quote).length === 0 && !GIVES_SOMETHING.test(quote);
+}
+
 const DECLINE_PHRASE = /\b(?:isn't|is not|aren't|are not|won't be|can't be|cannot be) (?:included|available|offered|possible|part of (?:this|the) (?:sale|deal|terms))\b/;
 const DECLINE_FILLER = new Set(["so", "that", "part", "the", "sorry", "but", "unfortunately", "i'm", "afraid", "to", "at", "in", "for", "and", "it", "is", "as", "here", "this", "time", "option", "an", "a", "i", "can't", "offer", "that's", "not", "something", "can", "isn't", "though"]);
 
@@ -268,6 +326,8 @@ function flagsOnlyTheRefusal(reply: string, quote: string): boolean {
  */
 const DECLINE_THEIRS = /^(?:(?:hmm|okay|ok|sorry|thanks|thank you|ah|got it)[,!]?\s+)?(?:but\s+)?i (?:can't|cannot|can not|won't be able to|'m not able to|am not able to) (?:do|take|accept|go (?:to|with)) (?:that|it|this|(\S+))(?: (?:for (?:the |it|this )[\p{L} -]*|on (?:the |it|this )[\p{L} -]*|one))?$/u;
 function flagsOnlyDecliningTheirFigure(reply: string, quote: string, counterpartyWords: string[]): boolean {
+  // The same in Hindi: "I can't do that much", naming no figure.
+  if (/^(?:(?:लेकिन|पर)\s+)?(?:मैं\s+)?(?:इतना|इतने में|(?:उस|इस)\s+\S+\s+(?:पर|में))\s+(?:मैं\s+)?नहीं\s+(?:दे|कर)\s+(?:सकती|पाऊँगी|पाऊंगी)[।.]?$/u.test(quote.trim())) return true;
   const sentence = sentenceWith(reply, quote);
   const match = sentence === null ? null : DECLINE_THEIRS.exec(sentence);
   if (!match) return false;
@@ -304,6 +364,8 @@ export async function languageCheck(
       .filter((c): c is LanguageConcern => typeof c?.type === "string" && typeof c?.quote === "string")
       // Only a clear violation stops a reply; a doubt is the reviewer's hesitation, not a broken rule.
       .filter((c) => (c as { severity?: unknown }).severity !== "doubt")
+      // By what the words do, so it holds in every language: "I'll check with them" or "I can't do X" invents and promises nothing.
+      .filter((c) => !SAYS_NOTHING_NEW.has(String((c as { statement?: unknown }).statement)) || !NEEDS_AN_ASSERTION.has(c.type))
       .filter((c) => c.quote.trim().length > 0 && input.reply.toLowerCase().includes(c.quote.trim().toLowerCase().slice(0, 40)))
       .filter((c) => {
         if ((c.type === "private_disclosure" || c.type === "invented_fact") && flagsOnlyAPublicAsk(input.reply, c.quote, input.publicAmounts ?? [], input.action?.move)) return false;
@@ -312,6 +374,16 @@ export async function languageCheck(
         if ((c.type === "counterparty_claim_as_fact" || c.type === "invented_fact") && flagsOnlyAnIntroduction(input.reply, c.quote, input.principal)) return false;
         if ((c.type === "invented_fact" || c.type === "action_mismatch") && flagsOnlyARecordedApproval(input.reply, c.quote, input.principal, input.action, input.validatedTermsMarker)) return false;
         if ((c.type === "invented_fact" || c.type === "action_mismatch") && flagsOnlyAFollowUp(input.reply, c.quote, [input.principal ?? "", ...(input.principalNames ?? [])], input.action, input.validatedTermsMarker)) return false;
+        // Saying who is speaking is never an invented fact, in any language.
+        if (c.type === "invented_fact" && /kritva|कृत्वा|क्रित्वा/iu.test(c.quote) && findAmounts(c.quote).length === 0 && c.quote.trim().split(/\s+/).length <= 8) return false;
+        // Code recorded the agreement or the principal's decision, and the code reply check guards claims of
+        // agreement in every language: announcing it is the action, however it is worded.
+        if (c.type === "action_mismatch" && (input.action?.move === "confirm_agreement" || input.action?.followUp === "close" || (input.action?.followUp === "approved" && input.action.approvalGranted))) return false;
+        if (["invented_fact", "counterparty_claim_as_fact", "promise_outside_terms"].includes(c.type) && announcesTheDecision(c.quote, input.action, input.validatedTermsMarker)) return false;
+        if (["invented_fact", "counterparty_claim_as_fact", "action_mismatch"].includes(c.type) && (saysTheirFigureBack(input.reply, c.quote, [input.currentMessage ?? "", ...input.counterpartyWords]) || (ABOUT_REACHING.test(c.quote) && repeatsTheirWords(c.quote, [input.currentMessage ?? "", ...input.counterpartyWords])))) return false;
+        if (c.type === "action_mismatch" && (promisesOnlyACallBack(c.quote, input.action) || (input.action?.opening === true && onlyOpens(c.quote)))) return false;
+        if (c.type === "promise_outside_terms" && (promisesOnlyACallBack(c.quote, input.action) || (input.action?.move === "confirm_agreement" && namesOnlyTheNextSteps(c.quote)))) return false;
+        if (c.type === "invented_deadline" && repeatsTheirWords(c.quote, [input.currentMessage ?? "", ...input.counterpartyWords])) return false;
         if (c.type === "invented_fact" && flagsOnlyADecline(input.reply, c.quote, input.declinedTerms ?? [], input.currentMessage)) return false;
         if (c.type === "invented_fact" && onlyAdmitsNotKnowing(c.quote)) return false;
         if (c.type === "private_disclosure" && (flagsOnlyTheRefusal(input.reply, c.quote) || flagsOnlyDecliningTheirFigure(input.reply, c.quote, [...input.counterpartyWords, input.currentMessage ?? ""]))) return false;

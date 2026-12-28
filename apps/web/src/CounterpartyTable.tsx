@@ -58,6 +58,7 @@ function standing(row: BoardRowView | null, entry: CounterpartyEntryView | null,
   }
   if (row.status === "not_started") return { label: row.call ? "Called" : "Link sent", tone: "plain" };
   if (row.status === "closed_elsewhere" && winner) return { label: `Went to ${winner}`, tone: "stop" };
+  if (row.status === "talking" && row.waitingForAnswer?.length) return { label: "Needs your answer", tone: "wait" };
   return STATUS[row.status];
 }
 
@@ -269,8 +270,8 @@ export function CounterpartyTable({ mandateId, state, pending, title, board, lis
               const sessionId = entry?.sessionId ?? row?.sessionId ?? null;
               const held = entry ? blocked.get(entry.id) : undefined;
               const finished = Boolean(entry?.sessionId) && entry !== null && !entry.open;
-              const callable = Boolean(entry?.phone) && !callBlocked && !finished && !held;
-              const callTitle = callBlocked ?? (finished ? `Kritva has already negotiated with ${who}` : held ? held.message : `Call ${who}`);
+              const callable = Boolean(entry?.phone) && !callBlocked && !held;
+              const callTitle = callBlocked ?? (held ? held.message : finished ? `Call ${who} again` : `Call ${who}`);
               return (
                 <motion.li key={key} className={`table-row${row?.best ? " is-best" : ""}`} layout={!reduced} initial={reduced ? { opacity: 0 } : { opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={spring}>
                   <span className="cell-person">
@@ -325,7 +326,7 @@ export function CounterpartyTable({ mandateId, state, pending, title, board, lis
                   </span>
                   <span className="cell-actions">
                     {entry?.phone && (
-                      <button type="button" className="icon-button" disabled={!callable || busy === `call:${entry.id}`} title={callTitle} aria-label={`Call ${who}`} onClick={() => void run(`call:${entry.id}`, () => api.deals.callCounterparty(mandateId, entry.id), `Calling ${who}…`)}>
+                      <button type="button" className="icon-button" disabled={!callable || busy === `call:${entry.id}`} title={callTitle} aria-label={finished ? `Call ${who} again` : `Call ${who}`} onClick={() => void run(`call:${entry.id}`, () => api.deals.callCounterparty(mandateId, entry.id), `Calling ${who}…`)}>
                         {busy === `call:${entry.id}` ? <span className="spinner" aria-hidden="true" /> : <PhoneIcon />}
                       </button>
                     )}

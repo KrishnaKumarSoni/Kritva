@@ -14,6 +14,8 @@ export interface OpenAIStructuredLlmOptions {
   /** Per-call timeout. */
   timeoutMs?: number;
   reasoningEffort?: ReasoningEffort;
+  /** "priority" answers sooner and costs more per token. */
+  serviceTier?: "priority";
   client?: OpenAI;
 }
 
@@ -22,11 +24,13 @@ export class OpenAIStructuredLlm implements StructuredLlm {
   readonly #client: OpenAI;
   readonly #timeoutMs: number;
   readonly #reasoningEffort: ReasoningEffort | undefined;
+  readonly #serviceTier: "priority" | undefined;
 
   constructor(options: OpenAIStructuredLlmOptions) {
     this.model = options.model;
     this.#timeoutMs = options.timeoutMs ?? 60_000;
     this.#reasoningEffort = options.reasoningEffort;
+    this.#serviceTier = options.serviceTier;
     this.#client = options.client ?? new OpenAI({ apiKey: options.apiKey, maxRetries: 0 });
   }
 
@@ -48,6 +52,8 @@ export class OpenAIStructuredLlm implements StructuredLlm {
             },
           },
           ...(this.#reasoningEffort ? { reasoning: { effort: this.#reasoningEffort } } : {}),
+          ...(this.#serviceTier ? { service_tier: this.#serviceTier } : {}),
+          prompt_cache_key: request.schema.name,
           store: false,
         },
         { signal: request.signal, timeout: this.#timeoutMs, maxRetries: 0 },

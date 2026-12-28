@@ -50,6 +50,8 @@ export interface TermEntry {
   kind: TermKind;
   /** The principal's unconditional stated value, if any (e.g. an asking price). Not a limit. */
   principalValue: { positionId: string; value: Value; disclosure: Disclosure } | null;
+  /** On the main amount: which way the principal's deal gets better. */
+  prefers?: "higher" | "lower";
   rules: RuleRef[];
   factIds: string[];
   /** Open issues about this term (missing, unsupported, conflict, ambiguous). */

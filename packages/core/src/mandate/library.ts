@@ -36,6 +36,15 @@ export interface LibraryInput {
   privateText: string;
   /** Whether the principal receives or pays the negotiated amount. Null: not known yet. */
   principalSide?: PrincipalSide | null;
+  /** What the deal is about, in a few words the other party may hear ("I'm calling about the ..."). */
+  subject?: string | null;
+  /** The name Kritva gives for the principal. */
+  principalName?: string | null;
+}
+
+/** The same input, field by field. */
+export function sameLibraryInput(a: LibraryInput, b: LibraryInput): boolean {
+  return a.title === b.title && a.principalRole === b.principalRole && a.counterpartyRole === b.counterpartyRole && (a.principalSide ?? null) === (b.principalSide ?? null) && (a.subject || null) === (b.subject || null) && (a.principalName || null) === (b.principalName || null) && a.publicText === b.publicText && a.privateText === b.privateText;
 }
 
 /** One principal-authored edit to a draft record. */
@@ -395,11 +404,13 @@ export class MandateLibrary {
   async remap(mandateId: string, input: LibraryInput): Promise<LibraryResult<LibraryDetail>> {
     const m = this.#backend.getMandate(mandateId);
     if (!m) return { ok: false, code: "not_found", message: "That deal does not exist." };
-    const cleaned = clean(input);
+    const versions = this.#backend.listVersions(mandateId);
+    // An edit that does not mention the name or subject (the text form does not show them) keeps them.
+    const before = versions.at(-1)?.input;
+    const cleaned = clean({ ...input, subject: input.subject ?? before?.subject ?? null, principalName: input.principalName ?? before?.principalName ?? null });
     if (!cleaned.ok) return cleaned;
     const mapped = await this.#map(m.caseId, cleaned.value);
     if (!mapped.ok) return mapped;
-    const versions = this.#backend.listVersions(mandateId);
     this.#backend.insertVersion(version(mandateId, (versions.at(-1)?.seq ?? 0) + 1, this.#now().toISOString(), "text", cleaned.value, [], versions.at(-1)?.id ?? null, mapped.value));
     return { ok: true, value: this.get(mandateId)! };
   }
@@ -477,7 +488,7 @@ export class MandateLibrary {
   }
 
   async #map(caseId: string, input: LibraryInput): Promise<LibraryResult<MandateDraft>> {
-    const principal = { id: "principal", role: input.principalRole, name: null, isPrincipal: true };
+    const principal = { id: "principal", role: input.principalRole, name: input.principalName || null, isPrincipal: true };
     const counterparty = { id: "counterparty", role: input.counterpartyRole, name: null, isPrincipal: false };
     const sources = [
       { id: "public-facts", authorPartyId: principal.id, disclosure: "public" as const, format: "unspecified" as const, label: "Public facts", text: input.publicText },
@@ -485,7 +496,7 @@ export class MandateLibrary {
     ];
     const mapped = await mapToDraft({ caseId, parties: [principal, counterparty], sources }, { llm: this.#mappingLlm });
     if (!mapped.ok) return { ok: false, code: mapped.error.code, message: mappingMessage(mapped.error) };
-    return { ok: true, value: withPrincipalSide(mapped.draft, input.principalSide ?? null) };
+    return { ok: true, value: { ...withPrincipalSide(mapped.draft, input.principalSide ?? null), subject: input.subject || null } };
   }
 }
 
@@ -516,6 +527,17 @@ export function withPrincipalSide(draft: MandateDraft, side: PrincipalSide | nul
   // one who is paid at most a week to deliver: limits on other amounts count only with no money term.
   const hasPrice = draft.terms.some((t) => t.valueType === "money");
   const contradicting = draft.limits.filter((l) => l.partyId === principal?.id && l.kind === wrong && (l.value?.type === "money" || (!hasPrice && l.value?.type === "quantity")));
+  // An opening past their own limit cannot be negotiated, and it is what a wrong side looks like once the
+  // limit has been worded to fit it ("lowest" turned into "highest"): the side is what to ask about.
+  const past = draft.limits.find((l) => l.partyId === principal?.id && l.kind !== wrong && (l.kind === "minimum" || l.kind === "maximum") && l.conditionIds.length === 0 && draft.positions.some((p) =>
+    p.partyId === principal?.id && p.termId === l.termId && p.disclosure === "public" && p.conditionIds.length === 0 && p.value?.type === "money" && l.value?.type === "money" && typeof p.value.amount === "number" && typeof l.value.amount === "number"
+    && (side === "pays" ? p.value.amount > l.value.amount : p.value.amount < l.value.amount)));
+  if (contradicting.length === 0 && past) {
+    const message = side === "pays"
+      ? "The opening price is higher than the most you would pay. Are you paying, or being paid? If you are being paid, the smaller amount is the lowest you would accept."
+      : "The asking price is lower than the least you would accept. Are you paying, or being paid? If you are paying, the bigger amount is the most you would pay.";
+    return { ...draft, principalSide: side, issues: [{ id: "issue_principal_side", kind: "conflict" as const, message, relatedIds: [past.id], sourceRefs: past.sourceRefs.slice(0, 20) }, ...draft.issues] };
+  }
   const issues = contradicting.length === 0 ? draft.issues : [
     ...draft.issues,
     {
@@ -536,7 +558,26 @@ export function blockers(draft: MandateDraft): string[] {
   const out: string[] = [];
   for (const i of draft.issues) if (i.kind === "conflict") out.push(`Resolve the conflict first: ${i.message}`);
   for (const u of readiness(draft).unresolved) if (!out.some((x) => x.includes(u.reason))) out.push(`Clarify ${u.name}: ${u.reason}`);
+  const opening = missingOpening(draft);
+  if (opening) out.push(opening);
   return out;
+}
+
+/**
+ * How far the principal will go is known, but not where Kritva starts. Without an opening amount the other
+ * side may hear, there is nothing to put to them: the limit is private and can never be the first figure.
+ */
+function missingOpening(draft: MandateDraft): string | null {
+  const side = principalSideOf(draft);
+  const principal = draft.parties.find((p) => p.isPrincipal);
+  const kind = side === "pays" ? "maximum" : "minimum";
+  const limited = draft.limits.find((l) => l.partyId === principal?.id && l.kind === kind && l.value?.type === "money" && l.conditionIds.length === 0);
+  if (!side || !limited) return null;
+  const opened = draft.positions.some((p) => p.partyId === principal?.id && p.value?.type === "money" && p.disclosure === "public" && p.conditionIds.length === 0);
+  if (opened) return null;
+  return side === "pays"
+    ? "Clarify the opening price: there is a highest price but no opening one. What price should Kritva offer first? The other side will hear it."
+    : "Clarify the opening price: there is a lowest price but no asking one. What price should Kritva ask for? The other side will hear it.";
 }
 
 function mappingMessage(error: MappingError): string {
@@ -551,6 +592,8 @@ function clean(input: LibraryInput): LibraryResult<LibraryInput> {
     counterpartyRole: (input.counterpartyRole ?? "").trim().slice(0, 60),
     publicText: (input.publicText ?? "").trim(),
     privateText: (input.privateText ?? "").trim(),
+    subject: (input.subject ?? "").trim().slice(0, 200) || null,
+    principalName: (input.principalName ?? "").trim().slice(0, 80) || null,
   };
   if (!value.title) return { ok: false, code: "invalid_input", message: "Give the mandate a short name." };
   if (!value.principalRole || !value.counterpartyRole) return { ok: false, code: "invalid_input", message: "Say who you are and who you are negotiating with." };

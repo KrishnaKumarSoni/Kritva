@@ -1,11 +1,11 @@
 import { createHmac } from "node:crypto";
 import { Hono } from "hono";
 import { describe, expect, it } from "vitest";
-import { rms16, sentences, stripWav, wav16 } from "../src/phone/audio.ts";
+import { rms16, sentences, stripWav, VoiceStream, wav16 } from "../src/phone/audio.ts";
 import { StreamCall } from "../src/phone/stream-call.ts";
 import { streamXml, vobizSettingsFromEnv, vobizSignatureValid, type VobizCalls, type VobizSettings } from "../src/phone/vobiz.ts";
 import { VobizPhone } from "../src/phone/vobiz-phone.ts";
-import type { PhoneSpeech } from "../src/phone/sarvam.ts";
+import { sarvamFromEnv, SarvamSpeech, type PhoneSpeech } from "../src/phone/sarvam.ts";
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function until(check: () => boolean, ms = 3_000) {
@@ -36,6 +36,7 @@ function fakes() {
   const deliveries: Array<{ messageId: string; status: string; deliveredText: string | null | undefined }> = [];
   const turns: Array<{ text: string; language: string | null | undefined }> = [];
   let endCall = false;
+  let thinkMs = 0;
   const record = {
     context: async () => ({ events }),
     append: async (_s: string, e: Omit<Ev, "seq">) => ({ ok: true, event: put(e) }),
@@ -44,6 +45,7 @@ function fakes() {
     greet: async () => ({ ok: true, reply: { messageId: say("नमस्ते, मैं Kritva हूँ।", "greet").id } }),
     handleCounterpartyMessage: async (input: { text: string; language?: string | null }) => {
       turns.push({ text: input.text, language: input.language });
+      if (thinkMs) await wait(thinkMs);
       const reply = say("बीस हज़ार final है। आप ले लेंगे?", `r${turns.length}`);
       return { ok: true, reply: { messageId: reply.id, text: "x", offerIds: [], channel: "voice" }, endCall };
     },
@@ -53,15 +55,26 @@ function fakes() {
     },
     recordVoiceLine: async (input: { text: string }) => ({ ok: true, replyId: say(input.text).id }),
     voiceBriefing: async () => ({ status: "active" }),
+    followUp: async () => ({ ok: true, reply: null }),
+    state: async () => ({ status: "active", followUp: { decision: null, followedUp: false, attempts: [] } }),
   };
-  return { events, record, engine, deliveries, turns, setEndCall: (v: boolean) => (endCall = v) };
+  return { events, record, engine, deliveries, turns, setEndCall: (v: boolean) => (endCall = v), setThinking: (ms: number) => (thinkMs = ms) };
 }
 
 /** Speech that hears a fixed sentence and speaks 0.3 s of audio per sentence. */
 const speech: PhoneSpeech = {
   transcribe: async () => ({ text: "बीस हज़ार में दे दो", language: "hi" }),
-  speak: async () => new Uint8Array(8000 * 2 * 0.3),
+  speak: async function* () {
+    yield new Uint8Array(8000 * 2 * 0.3);
+  },
 };
+
+/** The same voice, slow to start. */
+const slowly = (ms: number): PhoneSpeech["speak"] =>
+  async function* (...a) {
+    await wait(ms);
+    yield* speech.speak(...a);
+  };
 
 function call(over: Partial<ConstructorParameters<typeof StreamCall>[0]> = {}) {
   const f = fakes();
@@ -161,8 +174,9 @@ describe("A Vobiz call (StreamCall)", () => {
     const t = call();
     await t.start();
     await until(() => t.sent.some((e) => e.event === "playAudio"));
-    await t.speak(400);
+    await t.speak(1_000);
     await until(() => t.sent.some((e) => e.event === "clearAudio"));
+    await t.speak(800, false);
     await until(() => t.f.deliveries.length === 1);
     expect(t.f.deliveries[0]).toMatchObject({ messageId: "greet", status: "interrupted" });
     await t.c.end("server");
@@ -184,10 +198,14 @@ describe("A Vobiz call (StreamCall)", () => {
     const said = ["Hello", "What is the condition of the bed exactly?"];
     const t = call({ speech: { ...speech, transcribe: async () => ({ text: said.shift()!, language: "en" }) } });
     await t.start();
+    await until(() => t.sent.some((e) => e.event === "checkpoint"));
+    await t.c.message(JSON.stringify({ event: "playedStream", name: "greet" }));
     for (let i = 0; i < 2; i++) {
       await t.speak(400);
       await t.speak(800, false);
       await until(() => t.f.turns.length === i + 1);
+      await until(() => t.sent.some((e) => e.event === "checkpoint" && e.name === `r${i + 1}`));
+      await t.c.message(JSON.stringify({ event: "playedStream", name: `r${i + 1}` }));
     }
     expect(t.f.turns.map((x) => x.language)).toEqual(["hi", "en"]);
     await t.c.end("server");
@@ -228,6 +246,165 @@ describe("A Vobiz call (StreamCall)", () => {
   });
 });
 
+describe("What real calls broke on (StreamCall)", () => {
+  const heardAs = (...texts: Array<string | Error>): PhoneSpeech => ({
+    ...speech,
+    transcribe: async () => {
+      const next = texts.length > 1 ? texts.shift()! : texts[0]!;
+      if (next instanceof Error) throw next;
+      return { text: next, language: "hi" };
+    },
+  });
+  const spoke = (t: ReturnType<typeof call>, name: string) => t.sent.some((e) => e.event === "checkpoint" && e.name === name);
+  const greeted = async (t: ReturnType<typeof call>) => {
+    await t.start();
+    await until(() => spoke(t, "greet"));
+    await t.c.message(JSON.stringify({ event: "playedStream", name: "greet" }));
+    await until(() => t.f.deliveries.length === 1);
+  };
+  const says = async (t: ReturnType<typeof call>, ms = 400) => {
+    await t.speak(ms);
+    await t.speak(800, false);
+  };
+
+  it("their Hello as they pick up neither cuts the greeting off nor gets its own reply", async () => {
+    const t = call({ speech: heardAs("Hello?") });
+    await t.start();
+    await says(t);
+    await until(() => spoke(t, "greet"));
+    await says(t);
+    await t.c.message(JSON.stringify({ event: "playedStream", name: "greet" }));
+    await until(() => t.f.deliveries.length === 1);
+    await wait(80);
+    expect(t.f.deliveries[0]).toMatchObject({ messageId: "greet", status: "delivered" });
+    expect(t.f.turns).toEqual([]);
+    await t.c.end("server");
+  });
+
+  it("speech before Kritva's voice has started is not an interruption, and the greeting is still said", async () => {
+    const t = call({ speech: { ...heardAs("Hello?"), speak: slowly(120) } });
+    await t.start();
+    await says(t, 1_200);
+    await until(() => spoke(t, "greet"));
+    expect(t.sent.some((e) => e.event === "clearAudio")).toBe(false);
+    await t.c.end("server");
+  });
+
+  it("words said in pieces while Kritva thinks get one reply, to all of them", async () => {
+    const t = call({ speech: heardAs("बीस हज़ार में", "दे दो", "नहीं तो छोड़ो") });
+    await greeted(t);
+    t.f.setThinking(150);
+    await says(t);
+    await until(() => t.f.turns.length === 1);
+    await says(t);
+    await says(t);
+    await until(() => spoke(t, "r2"));
+    expect(t.f.turns.map((x) => x.text)).toEqual(["बीस हज़ार में", "दे दो नहीं तो छोड़ो"]);
+    expect(spoke(t, "r1")).toBe(false);
+    expect(t.f.deliveries.find((d) => d.messageId === "r1")).toMatchObject({ status: "interrupted", deliveredText: "" });
+    await t.c.end("server");
+  });
+
+  it("a reply waits for them to finish speaking", async () => {
+    const t = call({ speech: heardAs("कितने में दोगे", "Hello") });
+    await greeted(t);
+    t.f.setThinking(60);
+    await says(t);
+    await until(() => t.f.turns.length === 1);
+    await t.speak(200);
+    await wait(200);
+    expect(spoke(t, "r1")).toBe(false);
+    await t.speak(800, false);
+    await until(() => spoke(t, "r1"));
+    await t.c.end("server");
+  });
+
+  it("a hum over a long reply does not lose it: the reply carries on", async () => {
+    const t = call({ speech: { ...heardAs("मुझे बताओ", "हाँ"), speak: async function* (text) { yield new Uint8Array(8000 * 2 * (text.startsWith("बीस") ? 2 : 0.3)); } } });
+    await greeted(t);
+    await says(t);
+    await until(() => t.sent.filter((e) => e.event === "playAudio").length > 20);
+    await wait(50);
+    await says(t);
+    await until(() => t.sent.some((e) => e.event === "clearAudio"));
+    await until(() => spoke(t, "r1"));
+    expect(t.f.turns).toHaveLength(1);
+    expect(t.f.deliveries.filter((d) => d.messageId === "r1" && d.status === "interrupted")).toEqual([]);
+    await t.c.end("server");
+  });
+
+  it("a thinking sound does not hold the reply back once it has played", async () => {
+    const t = call({ fillerAfterMs: 30 });
+    await greeted(t);
+    t.f.setThinking(400);
+    await says(t);
+    await until(() => t.sent.filter((e) => e.event === "checkpoint").length === 2);
+    const filler = t.sent.filter((e) => e.event === "checkpoint")[1]!;
+    await t.c.message(JSON.stringify({ event: "playedStream", name: filler.name }));
+    await until(() => spoke(t, "r1"), 900);
+    await t.c.end("server");
+  });
+
+  it("when their words could not be heard, Kritva asks them to repeat, once", async () => {
+    const t = call({ speech: heardAs(new Error("stt down")) });
+    await greeted(t);
+    await says(t, 700);
+    const asked = () => t.f.events.filter((e) => e.type === "message" && /सुन/.test(String(e.payload.text)));
+    await until(() => asked().length === 1);
+    await until(() => spoke(t, asked()[0]!.id));
+    await t.c.message(JSON.stringify({ event: "playedStream", name: asked()[0]!.id }));
+    await says(t, 700);
+    await wait(80);
+    expect(asked()).toHaveLength(1);
+    await t.c.end("server");
+  });
+
+  it("a voice that fails once is tried again", async () => {
+    let failures = 1;
+    const t = call({ speech: { ...speech, speak: async function* (...a) { if (failures-- > 0) throw new Error("tts down"); yield* speech.speak(...a); } } });
+    await greeted(t);
+    expect(t.f.deliveries[0]).toMatchObject({ messageId: "greet", status: "delivered" });
+    await t.c.end("server");
+  });
+
+  it("a short yes counts as speech, and the start of a word is not clipped", async () => {
+    const lengths: number[] = [];
+    const t = call({ speech: { ...speech, transcribe: async (pcm) => (lengths.push(pcm.byteLength / 16), { text: "हाँ ठीक है", language: "hi" }) } });
+    await greeted(t);
+    await t.speak(400, false);
+    await t.speak(180);
+    await t.speak(800, false);
+    await until(() => t.f.turns.length === 1);
+    // 180 ms of speech, the pause it was heard in, and the quarter second before it.
+    expect(lengths[0]).toBeGreaterThanOrEqual(180 + 240 + 200);
+    await t.c.end("server");
+  });
+
+  it("a steady noise on the line is not speech", async () => {
+    const t = call();
+    await greeted(t);
+    const hum = new Int16Array(160).map((_, i) => (i % 2 ? 700 : -700));
+    const payload = Buffer.from(hum.buffer).toString("base64");
+    for (let i = 0; i < 400; i++) await t.c.message(JSON.stringify({ event: "media", media: { track: "inbound", payload } }));
+    const before = t.f.turns.length;
+    for (let i = 0; i < 800; i++) await t.c.message(JSON.stringify({ event: "media", media: { track: "inbound", payload } }));
+    await wait(80);
+    expect(t.f.turns.length).toBe(before);
+    await says(t);
+    await until(() => t.f.turns.length === before + 1);
+    await t.c.end("server");
+  });
+
+  it("a reply never played before they hung up is recorded as not heard", async () => {
+    const t = call({ speech: { ...speech, speak: slowly(200) } });
+    await t.start();
+    await wait(30);
+    t.c.closedByLine();
+    await until(() => t.f.deliveries.length === 1);
+    expect(t.f.deliveries[0]).toMatchObject({ messageId: "greet", status: "interrupted", deliveredText: "" });
+  });
+});
+
 describe("Vobiz phone line (webhooks, dialling and the stream)", () => {
   const settings: VobizSettings = { authId: "MA_TEST", authToken: "secret-token", number: "918064264194", publicUrl: "https://kritva.example", inbound: null, allow: ["919876543210"], maxCalls: 2, idleMs: 60_000, maxCallMs: 600_000, countryCode: "91", verify: true };
   const signedHeaders = (path: string) => {
@@ -235,15 +412,108 @@ describe("Vobiz phone line (webhooks, dialling and the stream)", () => {
     return { "x-vobiz-signature-v3": createHmac("sha256", "secret-token").update(`https://kritva.example${path}.${nonce}`).digest("base64"), "x-vobiz-signature-v3-nonce": nonce, "content-type": "application/x-www-form-urlencoded" };
   };
 
-  function line() {
+  function line(over: Partial<ConstructorParameters<typeof VobizPhone>[0]> = {}) {
     const f = fakes();
     const placed: Array<Record<string, unknown>> = [];
-    const api: VobizCalls = { placeCall: async (c) => (placed.push(c), { callUuid: "uuid-1" }), hangup: async () => undefined };
-    const phone = new VobizPhone({ engine: f.engine as never, record: f.record as never, library: null, listings: [], groups: null, liveCalls: null, settings, speech, api });
+    const api: VobizCalls = { placeCall: async (c) => (placed.push(c), { callUuid: `uuid-${placed.length}` }), hangup: async () => undefined };
+    const wakes: number[] = [];
+    const clock = { now: Date.parse("2026-12-28T10:00:00Z") };
+    const phone = new VobizPhone({ engine: f.engine as never, record: f.record as never, library: null, listings: [], groups: null, liveCalls: null, settings, speech, api, now: () => clock.now, wakeAt: (at) => void wakes.push(at), ...over });
     const app = new Hono();
     phone.register(app);
-    return { f, placed, phone, app };
+    const token = (i: number) => new URL(String(placed[i]!.answerUrl)).searchParams.get("t")!;
+    const hook = (path: string, i: number, body: string) => app.request(`/api/phone/vobiz/${path}?t=${token(i)}`, { method: "POST", body, headers: signedHeaders(`/api/phone/vobiz/${path}`) });
+    return { f, placed, phone, app, wakes, clock, token, hook };
   }
+
+  it("more calls than lines wait their turn, and one whose negotiation stopped is not dialled", async () => {
+    const stopped = new Set<string>();
+    const t = line({ settings: { ...settings, maxCalls: 1 } });
+    t.f.engine.voiceBriefing = (async (id: string) => ({ status: stopped.has(id) ? "no_agreement" : "active" })) as never;
+    for (const id of ["ses_1", "ses_2", "ses_3"]) expect((await t.phone.call({ sessionId: id, to: "9876543210" })).ok).toBe(true);
+    expect(t.placed).toHaveLength(1);
+    expect(t.phone.listForSession("ses_2")[0]!.state).toBe("queued");
+    stopped.add("ses_2");
+    await t.hook("hangup", 0, "CallStatus=no-answer");
+    await until(() => t.placed.length === 2);
+    expect(t.phone.listForSession("ses_2")[0]).toMatchObject({ state: "ended", outcome: "cancelled" });
+    expect(t.phone.listForSession("ses_3")[0]!.state).toBe("dialling");
+  });
+
+  it("a call whose end was never reported does not hold a line for ever", async () => {
+    const t = line({ settings: { ...settings, maxCalls: 1 } });
+    await t.phone.call({ sessionId: "ses_1", to: "9876543210" });
+    t.clock.now += 4 * 60_000;
+    expect((await t.phone.call({ sessionId: "ses_2", to: "9876543210" })).ok).toBe(true);
+    expect(t.placed).toHaveLength(2);
+    expect(t.phone.listForSession("ses_1")[0]).toMatchObject({ state: "ended", outcome: "failed" });
+  });
+
+  it("the greeting is worded while the phone rings, and one nobody heard is recorded as not heard", async () => {
+    const t = line();
+    await t.phone.call({ sessionId: "ses_1", to: "9876543210" });
+    await until(() => t.f.events.some((e) => e.id === "greet"));
+    await t.hook("hangup", 0, "CallStatus=no-answer");
+    await until(() => t.f.deliveries.length === 1);
+    expect(t.f.deliveries[0]).toMatchObject({ messageId: "greet", status: "interrupted", deliveredText: "" });
+  });
+
+  describe("ringing back with the principal's decision", () => {
+    function decided(over: Partial<ConstructorParameters<typeof VobizPhone>[0]> = {}) {
+      const t = line(over);
+      const f = t.f as typeof t.f & { followedUp?: boolean };
+      const engine = t.f.engine as Record<string, unknown>;
+      const attempts = () => t.f.events.filter((e) => e.type === "follow_up_attempted").map((e) => ({ attempt: e.payload.attempt, outcome: e.payload.outcome }));
+      const lapsed: string[] = [];
+      let told = false;
+      engine.state = async () => ({
+        status: lapsed.length ? "no_agreement" : "active",
+        followUp: { decision: { responseId: "resp_1", decision: "approved" }, followedUp: told, contact: null, phone: null, attempts: t.f.events.filter((e) => e.type === "follow_up_attempted").map((e) => ({ channel: "call", attempt: e.payload.attempt, outcome: e.payload.outcome, recordedAt: new Date(t.clock.now).toISOString() })) },
+      });
+      engine.followUp = async () => {
+        told = true;
+        t.f.events.push({ id: "news", seq: t.f.events.length + 1, type: "message", channel: "voice", payload: { direction: "outbound", text: "जवाब मिल गया है।", offerIds: ["o"] } });
+        return { ok: true, reply: { messageId: "news", text: "x", offerIds: ["o"], channel: "voice" } };
+      };
+      engine.lapseFollowUp = async (i: { sessionId: string }) => (lapsed.push(i.sessionId), { ok: true });
+      return { ...t, f, attempts, lapsed };
+    }
+
+    it("opens with the decision, not with a greeting", async () => {
+      const t = decided();
+      expect(await t.phone.start("ses_1", "919876543210")).toEqual({ ok: true });
+      await t.hook("answer", 0, "CallUUID=uuid-1");
+      const sent: Array<Record<string, any>> = [];
+      const h = t.phone.acceptStream(t.token(0), { send: (x) => sent.push(JSON.parse(x)), close: () => undefined })!;
+      h.message(JSON.stringify({ event: "start", start: { callId: "uuid-1", streamId: "s1", mediaFormat: { encoding: "audio/x-l16", sampleRate: 8000 } } }));
+      await until(() => sent.some((e) => e.event === "checkpoint" && e.name === "news"));
+      expect(t.f.events.some((e) => e.id === "greet")).toBe(false);
+      expect(t.attempts()).toEqual([{ attempt: 1, outcome: "calling" }, { attempt: 1, outcome: "reached" }]);
+      h.closed();
+    });
+
+    it("no answer: rings once more after the wait, also after a restart, then lets it lapse", async () => {
+      const t = decided();
+      await t.phone.start("ses_1", "919876543210");
+      await t.hook("hangup", 0, "CallStatus=no-answer");
+      await until(() => t.attempts().length === 2);
+      expect(t.wakes.at(-1)).toBe(t.clock.now + 15 * 60_000);
+      // A restarted server knows only the record.
+      const sessions = async () => [{ id: "ses_1" }];
+      const restarted = decided({ record: { ...t.f.record, listSessions: sessions } as never, callBackNumber: () => "919876543210" });
+      (restarted.f.engine as Record<string, unknown>).state = (t.f.engine as Record<string, unknown>).state;
+      await restarted.phone.wake();
+      expect(restarted.placed).toHaveLength(0);
+      const later = decided({ record: { ...t.f.record, listSessions: sessions } as never, callBackNumber: () => "919876543210", now: () => t.clock.now + 16 * 60_000 });
+      const first = (t.f.engine as Record<string, any>).state;
+      (later.f.engine as Record<string, unknown>).state = first;
+      await later.phone.wake();
+      await until(() => later.placed.length === 1);
+      await later.hook("hangup", 0, "CallStatus=busy");
+      await until(() => later.lapsed.length === 1);
+      expect(t.attempts()).toEqual([{ attempt: 1, outcome: "calling" }, { attempt: 1, outcome: "no_answer" }, { attempt: 2, outcome: "calling" }, { attempt: 2, outcome: "no_answer" }]);
+    });
+  });
 
   it("dials only allowed numbers, from Kritva's line, with this call's webhooks", async () => {
     const { phone, placed } = line();
@@ -291,5 +561,108 @@ describe("Vobiz phone line (webhooks, dialling and the stream)", () => {
     const { app } = line();
     const res = await app.request("/api/phone/vobiz/answer", { method: "POST", body: "CallUUID=u2&From=%2B919876543210&To=%2B918064264194", headers: signedHeaders("/api/phone/vobiz/answer") });
     expect(await res.text()).toContain("<Hangup/>");
+  });
+});
+
+describe("A short wait (StreamCall)", () => {
+  const ready = async (over: Parameters<typeof call>[0]) => {
+    const t = call(over);
+    await t.start();
+    await until(() => t.sent.some((e) => e.event === "checkpoint" && e.name === "greet"));
+    await t.c.message(JSON.stringify({ event: "playedStream", name: "greet" }));
+    return t;
+  };
+
+  it("hears them in the pause, once, and answers after 0.7 s of silence", async () => {
+    let heard = 0;
+    const t = await ready({ speech: { ...speech, transcribe: async () => (heard++, { text: "बीस हज़ार में दे दो", language: "hi" }) } });
+    await t.speak(400);
+    await t.speak(300, false);
+    await wait(20);
+    expect(heard).toBe(1);
+    expect(t.f.turns).toHaveLength(0);
+    await t.speak(420, false);
+    await until(() => t.f.turns.length === 1);
+    expect(heard).toBe(1);
+    await t.c.end("server");
+  });
+
+  it("waits longer when their sentence is left hanging, and hears it whole when they go on", async () => {
+    const said = ["बीस हज़ार ठीक है लेकिन", "बीस हज़ार ठीक है लेकिन delivery चाहिए"];
+    const t = await ready({ speech: { ...speech, transcribe: async () => ({ text: said.shift()!, language: "hi" }) } });
+    await t.speak(400);
+    await t.speak(1_000, false);
+    await wait(20);
+    expect(t.f.turns).toHaveLength(0);
+    await t.speak(400);
+    await t.speak(720, false);
+    await until(() => t.f.turns.length === 1);
+    expect(t.f.turns[0]!.text).toBe("बीस हज़ार ठीक है लेकिन delivery चाहिए");
+    await t.c.end("server");
+  });
+
+  it("prepares the voice during the review, but plays only the words that were recorded", async () => {
+    const spoken: string[] = [];
+    const t = await ready({ speech: { ...speech, speak: async function* (text) { spoken.push(text); yield new Uint8Array(3200); } } });
+    const engine = t.f.engine as { handleCounterpartyMessage: (input: any) => Promise<unknown> };
+    const answer = engine.handleCounterpartyMessage;
+    let draft = "Refused draft, never to be heard at all.";
+    engine.handleCounterpartyMessage = async (input) => {
+      input.onDraft(draft);
+      await wait(30);
+      return answer(input);
+    };
+    const plays = () => t.sent.filter((e) => e.event === "playAudio").length;
+    const before = plays();
+    await t.speak(400);
+    await t.speak(720, false);
+    await until(() => spoken.includes(draft));
+    expect(plays()).toBe(before);
+    await until(() => t.sent.some((e) => e.event === "checkpoint" && e.name === "r1"));
+    expect(spoken.filter((x) => x.startsWith("बीस"))).toHaveLength(1);
+    await t.c.message(JSON.stringify({ event: "playedStream", name: "r1" }));
+    // The same words as recorded: the prepared voice is used and nothing is made twice.
+    draft = "बीस हज़ार final है। आप ले लेंगे?";
+    await t.speak(400);
+    await t.speak(720, false);
+    await until(() => t.sent.some((e) => e.event === "checkpoint" && e.name === "r2"));
+    expect(spoken.filter((x) => x.startsWith("बीस"))).toHaveLength(2);
+    await t.c.end("server");
+  });
+
+  it("starts playing the first sound while the rest is still being made", async () => {
+    let finish = () => {};
+    const rest = new Promise<void>((resolve) => (finish = resolve));
+    const t = call({ speech: { ...speech, speak: async function* () { yield new Uint8Array(3201); await rest; yield new Uint8Array(3199); } } });
+    await t.start();
+    await until(() => t.sent.some((e) => e.event === "playAudio"));
+    expect(t.sent.some((e) => e.event === "checkpoint")).toBe(false);
+    finish();
+    await until(() => t.sent.some((e) => e.event === "checkpoint"));
+    expect(t.sent.filter((e) => e.event === "playAudio").reduce((n, e) => n + Buffer.from(e.media.payload, "base64").length, 0)).toBe(6400);
+    await t.c.end("server");
+  });
+
+  it("keeps whole samples when the audio arrives in uneven pieces", async () => {
+    const all = await new VoiceStream(async function* () { yield new Uint8Array([1, 2, 3]); yield new Uint8Array([4, 5]); yield new Uint8Array([6, 7]); }).all();
+    expect([...all]).toEqual([1, 2, 3, 4, 5, 6]);
+  });
+});
+
+describe("Sarvam settings", () => {
+  it("uses the current models, and one voice for all languages only when one is chosen", async () => {
+    expect(sarvamFromEnv({ SARVAM_API_KEY: "k" })).toMatchObject({ sttModel: "saaras:v4", ttsModel: "bulbul:v4-flash", speaker: "simran_enhi_customer", others: { ttsModel: "bulbul:v3", speaker: "simran" }, pace: 1 });
+    expect(sarvamFromEnv({ SARVAM_API_KEY: "k", KRITVA_SARVAM_SPEAKER: "priya" })).toMatchObject({ ttsModel: "bulbul:v3", speaker: "priya", others: null });
+    const asked: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const real = globalThis.fetch;
+    globalThis.fetch = (async (url: string, init: { body: string }) => (asked.push({ url, body: JSON.parse(init.body) }), new Response(new Uint8Array([1, 2, 3, 4])))) as never;
+    try {
+      const voice = new SarvamSpeech(sarvamFromEnv({ SARVAM_API_KEY: "k" })!);
+      for (const language of ["hi", "ta"]) for await (const chunk of voice.speak("x", language, 8000)) expect(chunk.byteLength).toBe(4);
+    } finally {
+      globalThis.fetch = real;
+    }
+    expect(asked[0]).toMatchObject({ url: "https://api.sarvam.ai/text-to-speech/stream", body: { language_code: "hi-IN", speaker: "simran_enhi_customer", speech_sample_rate: 8000, output_audio_codec: "linear16" } });
+    expect(asked[1]!.body).toMatchObject({ language_code: "ta-IN", model: "bulbul:v3", speaker: "simran" });
   });
 });

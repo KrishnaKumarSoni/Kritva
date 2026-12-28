@@ -79,7 +79,7 @@ export interface CommitmentsView {
   currentCounterpartyOffer: OfferView | null;
   currentPrincipalOffer: OfferView | null;
   offers: OfferView[];
-  agreement: { terms: string[]; approved: boolean; obligations: string[] } | null;
+  agreement: { terms: string[]; approved: boolean; alsoAgreed?: string[]; obligations: string[] } | null;
   noAgreement: NoAgreementSummary | null;
   decisions: DecisionView[];
 }
@@ -109,12 +109,16 @@ export interface OperatorState {
     purpose: "acceptance" | "exception";
     requestedAction: string;
     breachedRules: string[];
+    /** What they also asked for: approving says yes to these too. Absent on older servers. */
+    openRequests?: string[];
     terms: TermView[] | null;
     /** The same terms as typed values, for a counter. Absent on older servers. */
     editable?: EditableTerm[];
   } | null;
   /** How long the offer stands, how to reach the other party, and where the follow-up is. Absent on older servers. */
   followUp?: FollowUpView;
+  /** What Kritva told them it would check with the principal. Absent on older servers. */
+  waitingForAnswer?: string[] | null;
   recordings?: Array<{ id: string; source: "browser" | "twilio" | "vobiz"; durationMs: number | null; recordedAt: string }>;
   /** The last reply was cut off mid-speech and the buyer hasn't spoken since. */
   voiceInterrupted?: boolean;
@@ -337,6 +341,8 @@ export interface NegotiationLogRow {
   calls: { count: number; seconds: number };
   messages: number;
   status: "active" | "paused" | "awaiting_approval" | "agreed" | "no_agreement" | "ended";
+  /** They asked something only the principal can answer. */
+  waitingForAnswer?: boolean;
   live: boolean;
 }
 
@@ -412,6 +418,8 @@ export interface BoardRowView {
   flag: "outside_limits" | "unclear" | null;
   best: boolean;
   contact: "asked" | "asked_number" | "kept" | "declined" | null;
+  /** What Kritva told them it would check with the principal. */
+  waitingForAnswer?: string[] | null;
   lastActivityAt: string;
   link: string;
   /** The latest call Kritva placed to them; the number is masked. */
@@ -423,6 +431,8 @@ export interface BoardRowView {
     purpose: "acceptance" | "exception";
     terms: Array<{ name: string; value: string }>;
     termsChanged: boolean;
+    /** What they also asked for: approving says yes to these too. */
+    openRequests?: string[];
     heldBy: string | null;
   } | null;
 }

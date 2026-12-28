@@ -57,6 +57,22 @@ describe("The principal's side is read from the price, not from other terms", ()
     expect(checked.issues.some((i) => i.id === "issue_principal_side")).toBe(true);
   });
 
+  it("an opening price past the principal's own limit asks which side they are on, before anything else", () => {
+    const m = chairs();
+    m.positions.find((p: { termId: string }) => p.termId === "term_t_price_per_chair").value.amount = 8500;
+    const checked = withPrincipalSide(draft(m), "pays");
+    expect(checked.issues[0]).toMatchObject({ id: "issue_principal_side", kind: "conflict" });
+    expect(checked.issues[0]!.message).toMatch(/paying, or being paid/);
+  });
+
+  it("an opening price inside or at the limit asks nothing", () => {
+    for (const amount of [6000, 7500]) {
+      const m = chairs();
+      m.positions.find((p: { termId: string }) => p.termId === "term_t_price_per_chair").value.amount = amount;
+      expect(withPrincipalSide(draft(m), "pays").issues.some((i) => i.id === "issue_principal_side")).toBe(false);
+    }
+  });
+
   it("with no stated side, the price maximum says paying even when a warranty minimum comes first", () => {
     expect(principalSideOf(chairs({ side: null, warrantyMinimum: true }))).toBe("pays");
   });

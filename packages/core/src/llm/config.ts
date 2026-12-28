@@ -11,7 +11,10 @@ const EFFORTS = new Set(["none", "minimal", "low", "medium", "high", "xhigh", "m
  * Turn-time model for interpreting messages and wording replies. Latency matters here,
  * so it defaults to a small, fast model. Decisions and checks never depend on it.
  */
-export const DEFAULT_TURN_MODEL = "gpt-5.4-mini";
+export const DEFAULT_TURN_MODEL = "gpt-6-luna";
+
+/** OpenAI's processing tier for turn-time calls: "priority" answers sooner and costs more per token. */
+const turnTier = (env: NodeJS.ProcessEnv) => (env.KRITVA_TURN_SERVICE_TIER === "priority" ? ("priority" as const) : undefined);
 
 export function createTurnLlmFromEnv(env: NodeJS.ProcessEnv = process.env): OpenAIStructuredLlm {
   const apiKey = env.OPENAI_API_KEY;
@@ -21,6 +24,7 @@ export function createTurnLlmFromEnv(env: NodeJS.ProcessEnv = process.env): Open
     apiKey,
     model: env.KRITVA_TURN_MODEL ?? DEFAULT_TURN_MODEL,
     timeoutMs: Number(env.KRITVA_TURN_TIMEOUT_MS ?? 20_000),
+    serviceTier: turnTier(env),
     reasoningEffort: EFFORTS.has(effort) ? (effort as ReasoningEffort) : undefined,
   });
 }
@@ -46,6 +50,7 @@ export function createAgentFromEnv(env: NodeJS.ProcessEnv = process.env): { agen
   const effort = env.KRITVA_AGENT_REASONING_EFFORT ?? env.KRITVA_TURN_REASONING_EFFORT ?? "none";
   return {
     agentModel: env.KRITVA_AGENT_MODEL ?? env.KRITVA_TURN_MODEL ?? DEFAULT_TURN_MODEL,
-    agentModelSettings: { store: false, ...(EFFORTS.has(effort) ? { reasoning: { effort: effort as NonNullable<NonNullable<ModelSettings["reasoning"]>["effort"]> } } : {}) },
+    // The cache key sends every turn to where its long, unchanging instructions are already cached.
+    agentModelSettings: { store: false, providerData: { prompt_cache_key: "kritva-turn", ...(turnTier(env) ? { service_tier: turnTier(env) } : {}) }, ...(EFFORTS.has(effort) ? { reasoning: { effort: effort as NonNullable<NonNullable<ModelSettings["reasoning"]>["effort"]> } } : {}) },
   };
 }

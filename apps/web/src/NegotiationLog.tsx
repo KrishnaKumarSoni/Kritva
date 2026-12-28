@@ -14,7 +14,7 @@ const spring = { type: "spring", duration: 0.35, bounce: 0 } as const;
 
 const STATUS: Record<NegotiationLogRow["status"], { label: string; tone: "live" | "wait" | "done" | "stop" | "plain" }> = {
   active: { label: "Negotiating", tone: "live" },
-  awaiting_approval: { label: "Needs you", tone: "wait" },
+  awaiting_approval: { label: "Needs your approval", tone: "wait" },
   paused: { label: "Paused", tone: "wait" },
   agreed: { label: "Agreed", tone: "done" },
   no_agreement: { label: "No agreement", tone: "stop" },
@@ -28,6 +28,9 @@ const FILTERS: Array<{ id: Filter; label: string }> = [
   { id: "real", label: "With counterparties" },
   { id: "test", label: "Practice" },
 ];
+
+/** Something here is the principal's to decide or answer. */
+export const needsPrincipal = (row: NegotiationLogRow): boolean => row.status === "awaiting_approval" || (row.waitingForAnswer === true && !row.live);
 
 export function whoOf(row: NegotiationLogRow): string {
   if (row.counterparty) return row.counterparty;
@@ -89,10 +92,10 @@ export function NegotiationLog({ onOpen, onRows, onNew }: { onOpen: (row: Negoti
     return () => window.clearInterval(timer);
   }, [load]);
 
-  const matches = (r: NegotiationLogRow, f: Filter) => f === "all" || (f === "needs" ? r.status === "awaiting_approval" : f === "test" ? r.origin === "test" : r.origin !== "test");
+  const matches = (r: NegotiationLogRow, f: Filter) => f === "all" || (f === "needs" ? needsPrincipal(r) : f === "test" ? r.origin === "test" : r.origin !== "test");
   const shown = (rows ?? []).filter((r) => matches(r, filter));
   const live = (rows ?? []).filter((r) => r.live).length;
-  const needsYou = (rows ?? []).filter((r) => r.status === "awaiting_approval").length;
+  const needsYou = (rows ?? []).filter(needsPrincipal).length;
 
   return (
     <div className="page">
@@ -104,7 +107,7 @@ export function NegotiationLog({ onOpen, onRows, onNew }: { onOpen: (row: Negoti
             <span className="page-meta-item tabular" aria-live="polite">
               {rows.length} {rows.length === 1 ? "negotiation" : "negotiations"}
               {live > 0 ? `, ${live} on a call now` : ""}
-              {needsYou > 0 ? `, ${needsYou} ${needsYou === 1 ? "needs" : "need"} your approval` : ""}
+              {needsYou > 0 ? `, ${needsYou} ${needsYou === 1 ? "needs" : "need"} you` : ""}
             </span>
           ) : null
         }
@@ -141,14 +144,14 @@ export function NegotiationLog({ onOpen, onRows, onNew }: { onOpen: (row: Negoti
         </div>
         {rows && shown.length === 0 ? (
           <p className="board-none">
-            {filter === "needs" ? "Nothing needs you right now. When a counterparty accepts terms that need your approval, it shows here." : filter === "test" ? "No practice yet. Use New negotiation and choose to play the other side yourself, to see how Kritva negotiates a deal." : filter === "real" ? "No negotiations with counterparties yet. Use New negotiation to call someone or send them a private link." : "No negotiations yet. Use New negotiation to start one: Kritva calls someone, sends them a private link, or lets you play the other side."}
+            {filter === "needs" ? "Nothing needs you right now. When a counterparty accepts terms that need your approval, or asks something only you can answer, it shows here." : filter === "test" ? "No practice yet. Use New negotiation and choose to play the other side yourself, to see how Kritva negotiates a deal." : filter === "real" ? "No negotiations with counterparties yet. Use New negotiation to call someone or send them a private link." : "No negotiations yet. Use New negotiation to start one: Kritva calls someone, sends them a private link, or lets you play the other side."}
           </p>
         ) : (
           <ol className="log-list">
             <AnimatePresence initial={false}>
               {shown.map((row) => {
                 // A private link nobody has opened yet hasn't started: say so rather than "Negotiating".
-                const status = row.status === "active" && row.origin === "link" && row.messages === 0 ? { label: "Link sent", tone: "plain" as const } : STATUS[row.status];
+                const status = row.status === "active" && row.origin === "link" && row.messages === 0 ? { label: "Link sent", tone: "plain" as const } : row.status === "active" && needsPrincipal(row) ? { label: "Needs your answer", tone: "wait" as const } : STATUS[row.status];
                 return (
                   <motion.li key={row.sessionId} layout={!reduced} initial={reduced ? { opacity: 0 } : { opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} transition={spring}>
                     <button type="button" className="log-row" onClick={() => onOpen(row)}>

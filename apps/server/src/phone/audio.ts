@@ -80,3 +80,71 @@ export function sentences(text: string, minChars = 24): string[] {
   }
   return out.filter(Boolean);
 }
+
+/**
+ * Speech arriving in pieces, read from the moment it is asked for, so it can be prepared before anyone
+ * plays it. A failure before any sound is tried once more; one after that ends the reading with the error.
+ */
+export class VoiceStream {
+  readonly #chunks: Uint8Array[] = [];
+  #done = false;
+  #error: unknown = null;
+  #wake: Array<() => void> = [];
+
+  constructor(ask: () => AsyncIterable<Uint8Array>, onRetry?: (error: unknown) => void) {
+    void this.#read(ask, onRetry);
+  }
+
+  /** Audio that is already made, or being made as a whole. */
+  static of(audio: Promise<Uint8Array>): VoiceStream {
+    return new VoiceStream(async function* () {
+      yield await audio;
+    });
+  }
+
+  async #read(ask: () => AsyncIterable<Uint8Array>, onRetry?: (error: unknown) => void) {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        for await (const chunk of ask()) {
+          this.#chunks.push(chunk);
+          this.#notify();
+        }
+        break;
+      } catch (error) {
+        if (attempt === 0 && this.#chunks.length === 0) {
+          onRetry?.(error);
+          continue;
+        }
+        this.#error = error;
+        break;
+      }
+    }
+    this.#done = true;
+    this.#notify();
+  }
+
+  #notify() {
+    for (const wake of this.#wake.splice(0)) wake();
+  }
+
+  /** The audio in pieces of this many bytes (the last may be shorter), whole samples only. */
+  async *pieces(bytes: number): AsyncGenerator<Uint8Array> {
+    let rest = new Uint8Array(0);
+    for (let i = 0; ; i += 1) {
+      while (i >= this.#chunks.length && !this.#done) await new Promise<void>((resolve) => this.#wake.push(resolve));
+      if (i >= this.#chunks.length) break;
+      const ready = concat([rest, this.#chunks[i]!]);
+      let at = 0;
+      for (; at + bytes <= ready.byteLength; at += bytes) yield ready.subarray(at, at + bytes);
+      rest = ready.slice(at);
+    }
+    if (this.#error) throw this.#error;
+    if (rest.byteLength >= 2) yield rest.subarray(0, rest.byteLength & ~1);
+  }
+
+  async all(): Promise<Uint8Array> {
+    const out: Uint8Array[] = [];
+    for await (const piece of this.pieces(32_000)) out.push(piece);
+    return concat(out);
+  }
+}

@@ -66,6 +66,7 @@ export function ApprovalCard({ sessionId, state, roles, responding, onDecide }: 
   const now = useNow();
   const pending = state.pendingApproval!;
   const f = state.followUp ?? null;
+  const extras = pending.openRequests ?? [];
   const [message, setMessage] = useState("");
   const [countering, setCountering] = useState(false);
   const [confirmDecline, setConfirmDecline] = useState(false);
@@ -108,6 +109,17 @@ export function ApprovalCard({ sessionId, state, roles, responding, onDecide }: 
             </div>
           ))}
         </dl>
+      )}
+      {extras.length > 0 && (
+        <section className="approval-extras" aria-labelledby={`${messageId}-extras`}>
+          <h4 id={`${messageId}-extras`} className="counter-title">They also asked for</h4>
+          <ul className="extras-list">
+            {extras.map((x) => (
+              <li key={x}>{cap(x)}</li>
+            ))}
+          </ul>
+          <p className="callout-note">Approving says yes to {extras.length === 1 ? "this" : "these"} too. To agree only to the terms above, counter without {extras.length === 1 ? "it" : "them"}.</p>
+        </section>
       )}
       {pending.breachedRules.length > 0 && <p className="callout-note">Outside your instructions: {pending.breachedRules.join("; ")}</p>}
 
@@ -153,7 +165,7 @@ export function ApprovalCard({ sessionId, state, roles, responding, onDecide }: 
       <AnimatePresence initial={false} mode="popLayout">
         {countering ? (
           <motion.div key="counter" {...enter} exit={{ opacity: 0 }} transition={spring}>
-            <CounterEditor terms={pending.editable ?? []} responding={responding} onCancel={() => setCountering(false)} onSend={(counterTerms) => decide("countered", { counterTerms })} />
+            <CounterEditor terms={pending.editable ?? []} extras={extras.length} responding={responding} onCancel={() => setCountering(false)} onSend={(counterTerms) => decide("countered", { counterTerms })} />
           </motion.div>
         ) : (
           <motion.div key="actions" className="callout-actions approval-actions" {...enter} exit={{ opacity: 0 }} transition={spring}>
@@ -181,7 +193,7 @@ export function ApprovalCard({ sessionId, state, roles, responding, onDecide }: 
 }
 
 /** A counter: the same terms, with the ones the seller changes. */
-function CounterEditor({ terms, responding, onCancel, onSend }: { terms: EditableTerm[]; responding: boolean; onCancel: () => void; onSend: (changes: Array<{ termId: string; value: TermValue }>) => void }) {
+function CounterEditor({ terms, extras, responding, onCancel, onSend }: { terms: EditableTerm[]; extras: number; responding: boolean; onCancel: () => void; onSend: (changes: Array<{ termId: string; value: TermValue }>) => void }) {
   const [values, setValues] = useState<Record<string, TermValue>>(() => Object.fromEntries(terms.map((t) => [t.termId, t.value])));
   const [error, setError] = useState<string | null>(null);
   const baseId = useId();
@@ -198,7 +210,7 @@ function CounterEditor({ terms, responding, onCancel, onSend }: { terms: Editabl
     const bad = changes.find((c) => (c.value.type === "money" || c.value.type === "quantity") && !(c.value.amount > 0));
     if (bad) return setError("Enter an amount above zero.");
     if (changes.some((c) => (c.value.type === "text" || c.value.type === "date_text") && !c.value.value.trim())) return setError("A term can't be left empty.");
-    if (changes.length === 0) return setError("Change at least one term, or approve the offer as it is.");
+    if (changes.length === 0 && extras === 0) return setError("Change at least one term, or approve the offer as it is.");
     onSend(changes);
   };
 
@@ -266,7 +278,7 @@ function CounterEditor({ terms, responding, onCancel, onSend }: { terms: Editabl
           Cancel
         </button>
       </div>
-      <p className="field-hint">Kritva puts these terms to them. If they say yes, it comes back to you to approve.</p>
+      <p className="field-hint">Kritva puts these terms to them{extras > 0 ? `, without ${extras === 1 ? "the extra thing" : "the extra things"} they asked for. You can leave the terms unchanged.` : "."} If they say yes, it comes back to you to approve.</p>
     </div>
   );
 }

@@ -15,10 +15,12 @@ const n = readMandate(mandate).negotiable!;
 
 class ScriptedLlm implements StructuredLlm {
   readonly interpretations: Array<Record<string, unknown>> = [];
+  readonly reworded: string[] = [];
   async generate(request: StructuredRequest): Promise<StructuredResponse> {
     const reply = (json: unknown) => ({ json, rawText: JSON.stringify(json), model: "scripted", latencyMs: 0 });
     if (request.purpose === "interpret_counterparty") return reply({ intent: "other", offer_terms: [], accepts_stated_terms: false, asks_private_info: false, claims_authority: false, questions: [], ...this.interpretations.shift() });
     if (request.purpose === "language_check") return reply({ concerns: [] });
+    if (request.purpose === "reword_checked_reply" && this.reworded.length) return reply({ text: this.reworded.shift(), question: null });
     throw new Error("template wording");
   }
 }
@@ -63,7 +65,7 @@ async function setup(options: { contactFor?: (id: string) => string | null } = {
     if (!r.ok) throw new Error(r.message);
     await confirm(sessionId);
   };
-  return { record, groups, engine, start, say, acceptAtAsking, approve, confirm, agree, concluded, closedElsewhere };
+  return { record, groups, engine, llm, start, say, acceptAtAsking, approve, confirm, agree, concluded, closedElsewhere };
 }
 
 describe("the deal lock", () => {
@@ -119,6 +121,29 @@ describe("the deal lock", () => {
     await say(b, "Sure, go ahead");
     expect(contactState(await record.context(b))).toBe("kept");
     await say(c, "No thanks");
+    expect(contactState(await record.context(c))).toBe("declined");
+  });
+
+  it("someone who spoke Hindi hears the news in Hindi, and their Hindi yes and number are understood", async () => {
+    const { record, engine, start, acceptAtAsking, agree, say, llm } = await setup();
+    const a = await start();
+    const b = await start();
+    const c = await start();
+    await say(b, "थोड़ा कम करो ना");
+    await say(c, "थोड़ा कम करो ना");
+    const request = await acceptAtAsking(a);
+    const news = "अभी पता चला कि किसी और से बात पक्की हो गई है, तो मैं इसे आगे नहीं ले जा सकती। क्या मैं आपका number रख लूँ, अगर वहाँ बात न बने?";
+    llm.reworded.push(news, news);
+    await agree(a, request.requestId);
+    await engine.settled();
+    const last = async (id: string) => ((await record.read(id, { viewer: "counterparty" })).filter((e) => e.type === "message").at(-1)!.payload as PayloadOf<"message">).text;
+    expect(await last(b)).toBe(news);
+    llm.reworded.push("Thank you! किस number पर बात करना ठीक रहेगा?");
+    expect((await say(b, "हाँ, रख लीजिए")).reply!.text).toMatch(/किस number/);
+    expect(contactState(await record.context(b))).toBe("asked_number");
+    await say(b, "98450 12345");
+    expect(contactState(await record.context(b))).toBe("kept");
+    await say(c, "नहीं, रहने दीजिए");
     expect(contactState(await record.context(c))).toBe("declined");
   });
 

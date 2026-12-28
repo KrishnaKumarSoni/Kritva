@@ -92,7 +92,10 @@ export function readAuthority(mandate: ConfirmedMandate): Authority {
     unresolvedTerms,
     propose(termId, pkg) {
       if (unresolvedTerms.has(termId)) return "unresolved";
-      return resolve(["propose_terms", "make_concession"], termId, pkg, "prohibited");
+      // "My lowest is X" says how far this term may go: with no instruction about moving it, the limit is
+      // the room Kritva has. The gate still checks every value against it, and accepting is a separate matter.
+      const ownLimit = mandate.limits.some((l) => l.partyId === principal.id && l.termId === termId && l.status === "stated" && l.conditionIds.length === 0 && (l.kind === "minimum" || l.kind === "maximum") && l.value !== null);
+      return resolve(["propose_terms", "make_concession"], termId, pkg, ownLimit ? "autonomous" : "prohibited");
     },
     accept(pkg) {
       for (const t of pkg ?? []) if (unresolvedTerms.has(t.termId)) return "unresolved";

@@ -36,8 +36,9 @@ export interface Dialer {
 /**
  * Who the "call everyone" campaign reaches next. Each listed counterparty is reached once: someone
  * with no negotiation yet gets a call (or a private link without a number), and someone who only
- * got a link and hasn't said anything gets one call in that negotiation. Anyone who has talked,
- * was already called, or whose negotiation ended is left alone.
+ * got a link and hasn't said anything gets one call in that negotiation. Someone whose call never got
+ * through (no answer, busy, failed) is called again. Anyone who has talked, is being called, or whose
+ * negotiation ended is left alone.
  */
 export interface CampaignPlan {
   call: Array<{ entryId: string; name: string; sessionId: string | null }>;
@@ -125,6 +126,9 @@ export function registerGroupRoutes(app: Hono, deps: GroupRouteDeps): void {
     };
   };
 
+  /** Their finished negotiation on this deal, which a new one takes the place of. */
+  const lastSessionFor = (mandateId: string, entryId: string) => groups.latestFor(mandateId)?.members.filter((m) => m.entryId === entryId).at(-1)?.sessionId ?? null;
+
   const campaignPlan = async (mandateId: string): Promise<CampaignPlan> => {
     const plan: CampaignPlan = { call: [], link: [], blocked: [], reached: 0 };
     const group = groups.latestFor(mandateId);
@@ -143,10 +147,19 @@ export function registerGroupRoutes(app: Hono, deps: GroupRouteDeps): void {
         }
         continue;
       }
-      // Already in a negotiation: one call only for someone who got a link and hasn't said anything.
-      const linkOnly = e.phone && dialer && member.via !== "phone" && open.has(member.sessionId) && (await dialer.listForSession(member.sessionId)).length === 0;
-      const spoke = linkOnly ? (await record.context(member.sessionId)).events.some((ev) => ev.type === "message" && (ev.payload as { direction?: string }).direction === "inbound") : true;
-      if (linkOnly && !spoke) {
+      // Already in a negotiation: a call only for someone who hasn't been spoken to yet.
+      let unreached = false;
+      if (e.phone && dialer && open.has(member.sessionId)) {
+        const calls = await dialer.listForSession(member.sessionId);
+        const last = calls.at(-1);
+        const missed = last?.state === "ended" && (last.outcome === "no_answer" || last.outcome === "busy" || last.outcome === "failed");
+        if (!last || missed) {
+          const { events } = await record.context(member.sessionId);
+          // With no call remembered (a link, or a restarted server) the record says whether one ever connected.
+          unreached = !events.some((ev) => (ev.type === "message" && (ev.payload as { direction?: string }).direction === "inbound") || ev.type === "voice_connection");
+        }
+      }
+      if (unreached) {
         const ok = dialCheck(e.phone!);
         if (ok.ok) plan.call.push({ entryId: e.id, name: e.name, sessionId: member.sessionId });
         else plan.blocked.push({ entryId: e.id, name: e.name, code: ok.code, message: ok.message });
@@ -241,7 +254,7 @@ export function registerGroupRoutes(app: Hono, deps: GroupRouteDeps): void {
         const sessionId = target.sessionId ?? (await begin(target.entryId, "phone"));
         const phone = entries.get(target.entryId)?.phone;
         if (!sessionId || !phone || !dialer) continue;
-        const placed = await dialer.call({ sessionId, to: phone, clientRequestId: `campaign-${sessionId}` });
+        const placed = await dialer.call({ sessionId, to: phone, clientRequestId: `campaign-${sessionId}-${(await dialer.listForSession(sessionId)).length}` });
         calls.push({ entryId: target.entryId, ok: placed.ok, message: placed.ok ? null : placed.message });
       }
       for (const target of plan.link) await begin(target.entryId, "link");
@@ -269,8 +282,8 @@ export function registerGroupRoutes(app: Hono, deps: GroupRouteDeps): void {
       const dialable = entry.phone && dialer ? (dialer.canDial ? dialer.canDial(entry.phone) : ({ ok: true } as const)) : null;
       let sessionId = await openSessionFor(groups, id, entry.id);
       if (!sessionId) {
-        if (groups.latestFor(id)?.members.some((m) => m.entryId === entry.id)) return { status: 409, json: { error: "already_negotiated", message: `Kritva has already negotiated with ${entry.name} for this deal.` } };
-        const r = await startNegotiation(groups, record, { mandate: active.mandate, source: { mandateId: id, revision: active.revision }, entryId: entry.id, via: dialable?.ok ? "phone" : "link" });
+        // One that ended without a deal can be taken up again, under the current instructions.
+        const r = await startNegotiation(groups, record, { mandate: active.mandate, source: { mandateId: id, revision: active.revision }, entryId: entry.id, via: dialable?.ok ? "phone" : "link", previousSessionId: lastSessionFor(id, entry.id) });
         if (!r.ok) return { status: r.status, json: { error: r.error, message: r.message } };
         sessionId = r.sessionId;
       }
@@ -279,7 +292,7 @@ export function registerGroupRoutes(app: Hono, deps: GroupRouteDeps): void {
       if (!dialable.ok) return { status: 201, json: { sessionId, link, call: null, callError: dialable.message } };
       const current = (await dialer.listForSession(sessionId)).find((x) => x.state !== "ended");
       if (current) return { status: 201, json: { sessionId, link, call: current, callError: null } };
-      const placed = await dialer.call({ sessionId, to: entry.phone, clientRequestId: `start-${sessionId}` });
+      const placed = await dialer.call({ sessionId, to: entry.phone, clientRequestId: `start-${sessionId}-${(await dialer.listForSession(sessionId)).length}` });
       return { status: 201, json: { sessionId, link, call: placed.ok ? placed.call : null, callError: placed.ok ? null : placed.message } };
     });
     return c.json(out.json, out.status);
@@ -296,11 +309,10 @@ export function registerGroupRoutes(app: Hono, deps: GroupRouteDeps): void {
     const out = await oneAtATime(id, async (): Promise<{ status: 202 | 400 | 409; json: Record<string, unknown> }> => {
       let sessionId = await openSessionFor(groups, id, entry.id);
       if (!sessionId) {
-        // Each counterparty is negotiated with once: a finished negotiation isn't started over.
-        if (groups.latestFor(id)?.members.some((m) => m.entryId === entry.id)) return { status: 409, json: { error: "already_negotiated", message: `Kritva has already negotiated with ${entry.name} for this deal.` } };
+        if (groups.latestFor(id)?.concluded) return { status: 409, json: { error: "deal_concluded", message: "This deal is already agreed." } };
         const active = library.active(id);
         if (!active || found(id)?.state !== "live") return { status: 409, json: { error: "not_live", message: "Make this deal live before calling." } };
-        const r = await startNegotiation(groups, record, { mandate: active.mandate, source: { mandateId: id, revision: active.revision }, entryId: entry.id, via: "phone" });
+        const r = await startNegotiation(groups, record, { mandate: active.mandate, source: { mandateId: id, revision: active.revision }, entryId: entry.id, via: "phone", previousSessionId: lastSessionFor(id, entry.id) });
         if (!r.ok) return { status: r.status, json: { error: r.error, message: r.message } };
         sessionId = r.sessionId;
       }
@@ -349,6 +361,7 @@ export function registerGroupRoutes(app: Hono, deps: GroupRouteDeps): void {
         flag: row.flag,
         best: row.best,
         contact: row.contact,
+        waitingForAnswer: state.leftWithPrincipal,
         lastActivityAt: row.lastActivityAt,
         link: `/?view=buyer#session=${row.sessionId}`,
         // The latest call Kritva placed to them, with its number masked by the dialer.
@@ -360,6 +373,7 @@ export function registerGroupRoutes(app: Hono, deps: GroupRouteDeps): void {
               mandateRevision: state.mandateRevision,
               purpose: pending.purpose,
               terms: orderTerms(view, inputs[i]!.ctx.offerTerms(pending.offerId)?.terms ?? []).map((t) => ({ name: view.terms.get(t.termId)?.name ?? t.termId, value: formatValue(t.value, deps.locale) })),
+              openRequests: pending.openRequests,
               // An earlier request in this negotiation was for different terms: this is a new decision.
               termsChanged: inputs[i]!.ctx.events.some((e) => e.type === "approval_requested" && e.id !== pending.requestId && (e.payload as { termsHash: string }).termsHash !== pending.termsHash),
               // Another counterparty holds the deal: this one can be approved only if that falls through.

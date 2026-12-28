@@ -71,7 +71,8 @@ export function InsightsPanel({ view, responding, sessionId, onDecide, onPause, 
   // A server older than this console sends neither; the panel still renders without the band.
   const insights = view.insights ?? null;
   const roles = view.roles ?? { principal: "principal", counterparty: "other party" };
-  const status = STATUS[state.status] ?? { label: state.status, tone: "live" as const };
+  const waiting = state.waitingForAnswer ?? [];
+  const status = state.status === "active" && waiting.length > 0 ? { label: "Needs your answer", tone: "wait" as const } : (STATUS[state.status] ?? { label: state.status, tone: "live" as const });
   const finished = ["agreed", "no_agreement", "ended"].includes(state.status);
   const last = commitments.decisions[0];
   const pending = state.pendingApproval;
@@ -126,6 +127,21 @@ export function InsightsPanel({ view, responding, sessionId, onDecide, onPause, 
               <FollowUpStatus followUp={state.followUp} roles={roles} />
             </motion.div>
           )}
+          {!pending && waiting.length > 0 && (
+            <motion.section key="waiting" className="callout callout-approval" aria-labelledby="waiting-title" {...enter} exit={{ opacity: 0 }} transition={spring}>
+              <h3 id="waiting-title" className="section-title">
+                <ClockIcon width={16} height={16} aria-hidden="true" />
+                Waiting for your answer
+              </h3>
+              <p className="callout-text">Kritva told the {roles.counterparty} it would check this with you:</p>
+              <ul className="extras-list">
+                {waiting.map((x) => (
+                  <li key={x}>{cap(x)}</li>
+                ))}
+              </ul>
+              <p className="callout-note">Add the answer to your instructions, then contact them again. Kritva doesn't go back to them on its own.</p>
+            </motion.section>
+          )}
           {commitments.agreement && (
             <motion.section key="agreement" className="callout callout-done" aria-labelledby="agreement-title" {...enter} transition={spring}>
               <h3 id="agreement-title" className="section-title">
@@ -140,6 +156,7 @@ export function InsightsPanel({ view, responding, sessionId, onDecide, onPause, 
                   </div>
                 ))}
               </dl>
+              {(commitments.agreement.alsoAgreed?.length ?? 0) > 0 && <p className="callout-text">You also said yes to: {commitments.agreement.alsoAgreed!.join("; ")}</p>}
               {commitments.agreement.obligations.length > 0 && <p className="callout-note">Still to do: {commitments.agreement.obligations.join("; ")}</p>}
             </motion.section>
           )}

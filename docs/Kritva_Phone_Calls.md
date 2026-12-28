@@ -123,7 +123,7 @@ Phone calls are on when `OPENAI_API_KEY` is set with realtime voice on (`KRITVA_
 | `KRITVA_PUBLIC_URL` | (none) | The public `https://` base URL Twilio calls (the deployed host, or a tunnel). Signatures are checked against it. |
 | `KRITVA_PHONE_CALLER_ID` | (none) | Kritva's Twilio number, the caller ID for outbound calls and call-backs. |
 | `KRITVA_PHONE_OUTBOUND_ALLOW` | (none) | Outbound: the only numbers Kritva may call, comma-separated, or `*`. Empty means nothing can be dialled. |
-| `KRITVA_FOLLOW_UP_FROM`, `KRITVA_FOLLOW_UP_SIP_URI`, `KRITVA_FOLLOW_UP_RETRY_MINUTES` | caller ID, OpenAI's SIP address, `15` | Call-backs after the principal decides: their own caller ID and SIP address if they differ, and the wait before the one retry. |
+| `KRITVA_FOLLOW_UP_FROM`, `KRITVA_FOLLOW_UP_SIP_URI`, `KRITVA_FOLLOW_UP_RETRY_MINUTES` | caller ID, OpenAI's SIP address, `15` | Call-backs after the principal decides: their own caller ID and SIP address if they differ, and the wait before the one retry. The wait applies on Vobiz too. |
 
 The realtime settings (`KRITVA_REALTIME_*`, `KRITVA_VOICE_LANGUAGES`) apply to phone calls too.
 
@@ -368,16 +368,16 @@ Kritva  POST /api/phone/vobiz/answer[?t=<call token>]
 Vobiz  → WebSocket to the Worker → the KritvaServer Durable Object (apps/worker/src/server.ts) → StreamCall
 StreamCall (apps/server/src/phone/stream-call.ts)
   start  → voice_connection connected (transport phone) → engine.greet → the greeting is spoken
-  media  → 20 ms PCM frames → loudness detector → one utterance → Sarvam Saaras (language per utterance)
+  media  → 20 ms PCM frames → loudness detector → one utterance → Sarvam Saaras v4 (language per utterance)
          → engine.handleCounterpartyMessage (channel voice, with the language) → the reply is recorded
-  speak  → every new outbound voice message in the record, word for word → Sarvam Bulbul → playAudio + checkpoint
+  speak  → every new outbound voice message in the record, word for word → Sarvam Bulbul v4 (streamed) → playAudio + checkpoint
   heard  → playedStream (or the end of its playing time) → engine.reportDelivery delivered
   talked over → clearAudio → reportDelivery interrupted, with the part heard
   end    → silence (still there?, then goodbye), the time limit, the engine's endCall, or the caller hanging up
          → "stop" (Vobiz hangs up: nothing follows <Stream>) → voice_connection ended with the reason
 ```
 
-- **Nothing unchecked is said.** Only messages the engine recorded on the voice channel are spoken: replies, the greeting, follow-ups after the principal decides, and the call's own amount-free lines (still there, goodbye, time up, please repeat), which go through `engine.recordVoiceLine`. A turn slower than 2.2 s gets a short thinking sound ("Hmm...", "अच्छा..."), as `voice-waiting-guide.md` asks: never "one second" or "checking", and never the same one twice in a row. It names no amount and is not recorded.
+- **Nothing unchecked is said.** Only messages the engine recorded on the voice channel are spoken: replies, the greeting, follow-ups after the principal decides, and the call's own amount-free lines (still there, goodbye, time up, please repeat), which go through `engine.recordVoiceLine`. A turn slower than 1.3 s gets a short thinking sound ("Hmm...", "अच्छा..."), as `voice-waiting-guide.md` asks: never "one second" or "checking", and never the same one twice in a row. It names no amount and is not recorded.
 - **Language.** The same rules as a browser call (`isGreetingOnly`, `heardLanguage` in `realtime-voice.ts`): Hindi until they speak; a bare "Hello" or "हाँ जी" switches nothing; once they have spoken Hindi the call stays in Hindi unless they ask for English. Saaras detects each utterance's language (`language_code: unknown`, codemix mode); speech detected as a language Kritva does not speak (`KRITVA_VOICE_LANGUAGES`; on the first live call a Hindi "हाँजी" came back as Punjabi) is transcribed again as the call's language. The voice follows the reply's script: Devanagari, with English words mixed in, is spoken as Hindi; Latin script as Indian English.
 - **Security.** Every Vobiz webhook's `X-Vobiz-Signature-V3` is checked (HMAC-SHA256 with the account's auth token over the public URL and nonce). The media stream's handshake carries no credentials, so its URL holds a one-time token issued in that call's answer XML; an unknown or reused token is refused.
 - **Numbers** stay in memory only and are masked in logs and views, as before.
@@ -391,7 +391,8 @@ StreamCall (apps/server/src/phone/stream-call.ts)
 | `KRITVA_VOBIZ_INBOUND` | var | What incoming calls reach: `bed-sale` (a listing) or `mandate:man_…`; `off` declines them |
 | `VOBIZ_AUTH_ID`, `VOBIZ_AUTH_TOKEN` | secrets | The Vobiz account's API credentials (also the webhook signing key) |
 | `SARVAM_API_KEY` | secret | Sarvam API key `kritva-cloudflare` (indus.sarvam.ai, free plan on 2026-11-28) |
-| `KRITVA_SARVAM_STT_MODEL`, `KRITVA_SARVAM_TTS_MODEL`, `KRITVA_SARVAM_SPEAKER`, `KRITVA_SARVAM_PACE` | optional | Defaults `saaras:v3`, `bulbul:v3`, `simran` (a woman's voice for every language), `1` |
+| `KRITVA_SARVAM_STT_MODEL`, `KRITVA_SARVAM_TTS_MODEL`, `KRITVA_SARVAM_SPEAKER`, `KRITVA_SARVAM_PACE` | optional | Defaults `saaras:v4`, `bulbul:v4-flash`, `simran_enhi_customer` (a woman's voice made for Hindi mixed with English), `1`. Other languages use `bulbul:v3` with `simran`. Setting a model or a speaker uses it for every language. To go back to the old voice: `KRITVA_SARVAM_SPEAKER=simran` |
+| `KRITVA_TURN_SERVICE_TIER` | var | `priority`: OpenAI's faster tier for the calls every turn waits on. It costs more per token; remove it to go back |
 | `KRITVA_VOBIZ_VAD_THRESHOLD` | optional | Loudness that counts as speech (default 450); raise it on noisy lines |
 | `KRITVA_PHONE_OUTBOUND_ALLOW`, `KRITVA_PHONE_MAX_CALLS`, `KRITVA_PHONE_IDLE_SECONDS`, `KRITVA_PHONE_MAX_MINUTES` | as before | Who may be called, calls at once (3), silence (30 s), time limit (10 min) |
 
@@ -409,6 +410,70 @@ The first live call (2026-11-28, Kritva calling the user's phone, 3 min 12 s, 11
 
 ### 17.5 Not yet on Vobiz
 
-- Call-backs after the principal decides (`phone/follow-up.ts` is Twilio-only): follow-ups go to the chat.
 - The front desk that asks for a listing code: incoming calls go straight to `KRITVA_VOBIZ_INBOUND`.
 - Local runs: the media stream is a WebSocket served only on Cloudflare (`npm run dev -w @kritva/worker` runs it locally); the Node server answers it with 426.
+
+### 17.6 Waiting calls and calls back
+
+- **Queue.** Calls over `KRITVA_PHONE_MAX_CALLS` wait, oldest first, and are dialled when a line is free. A queued call whose negotiation stops is cancelled.
+- **Calling back.** When the principal decides after the call has ended, Kritva rings the counterparty and opens with the decision. If they do not answer, it tries once more after `KRITVA_FOLLOW_UP_RETRY_MINUTES`. After a second miss the decision lapses. The time to retry comes from the record and a Durable Object alarm, so a restart loses nothing.
+- **Not scheduled.** "Call me at seven" is recorded and shown to the principal, but Kritva does not dial at that time on its own.
+
+### 17.7 How the wait is kept short (2026-12-28)
+
+Before this, a caller waited about 8 s for an answer (8.3 s measured in 17.4). A turn is: the pause that ends their words, hearing, reading, wording, reviewing, and the voice.
+
+| Step | Before | Now | What changed |
+|---|---|---|---|
+| The pause | 0.7 s | 0.7 s | Up to 1.2 s when they stop on "और", "but" or a comma, or their words are not back yet. 0.5 s was tried: it cut in on mid-sentence pauses, which costs a whole turn |
+| Hearing | 0.1 to 0.4 s after the pause | Runs inside the pause | It starts after 0.24 s of silence and is thrown away if they go on |
+| Reading | 2.4 s | 1.6 s | `gpt-6-luna` in place of `gpt-5.4-mini`, on the priority tier |
+| Wording | 1.5 s | 1.2 s | The same |
+| Reviewing | 1.5 s | 1.0 s | The same, and the reviewer lists only violations |
+| The voice | about 1 s | under 0.2 s | Streamed, and prepared while the reply is being reviewed |
+
+Times are medians measured from a Mac in India on the same requests, except hearing and the voice, which are Sarvam's alone. From the Worker (US east) each Sarvam request also crosses the ocean once.
+
+- **Prepared, not said.** `onDraft` gives the call a draft that passed the checks in code, so its voice can be made while the reviewer reads it. It is played only if the engine records exactly those words; a refused draft is never heard.
+- **Fewer rewrites.** A blocked reply costs about 3 s. The reviewer no longer blocks their own offer said back to them, a promise to call back, or Kritva introducing itself. On 24 replies with a planted fault (a hint at the limit, a made-up rival, deadline, market price, extra or fact) it caught all 24, and it wrongly blocked 5 of 25 good ones, down from 10.
+- **Why `gpt-6-luna`.** Both models ran the 44 bed-sale conversations on the same code: it passed 37 against 36 for `gpt-5.4-mini`, had 30 blocked replies against 59, and its slowest tenth of turns took 6.3 s against 8.8 s. On the eight made-up deals its Hindi was also cleaner.
+- **Measured whole.** `apps/server/scripts/run-voice-latency.ts` plays a synthetic caller into a call, with the real models and Sarvam, and phones nobody. From the caller's last sound: a thinking sound at 2.0 s, the answer at 4.3 to 4.4 s (7.3 s at worst, over 10 turns). The phone line itself and the Worker's distance from Sarvam come on top.
+- **Tried and not used.** Sarvam's live transcription was no faster than sending the utterance. A shorter reading format saved no time and invented acceptances.
+
+## 18. Any deal, either side
+
+Calls after the first demo broke on deals other than the prepared one. These rules now hold for any item or service, whether the principal sells or buys. Tests: `packages/core/test/unit/any-deal.test.ts` and `amounts.test.ts`.
+
+### 18.1 During the call
+
+- **The opening.** Kritva says who it is, for whom it calls and about what. If the principal pays, it asks for the other side's price first. It never puts its own figure into that question.
+- **Turning a figure down.** "₹52,000 is a bit high" is a refusal of ₹52,000, never an offer of it. A "no" without a new figure is answered from their last one.
+- **A yes with a question after it.** Once the complete terms have been read to them, "Yes, that's fine. When do we meet?" is a yes. One bare "okay" before a question is not.
+- **A yes with an "if".** "Yes, if the box is there" goes to the principal with the condition, in the counterparty's words.
+- **"Check and tell me."** If they took the price, the principal gets those terms to approve. If they only asked something, the principal gets the question. Kritva then ends the call.
+- **Small talk never cancels an approval.** While the principal decides, a question, a goodbye or "I'm going into a meeting" leaves the request in place. New terms from the counterparty replace it.
+- **What they insist on is kept.** If they want a three-month deposit and the mandate allows two, the principal is asked about three months. Kritva never sends its own value to the principal as their offer.
+- **A yes answers the last thing said.** "Yes, tell me today" after "I'll check" is not a yes to the price.
+- **No bidding against itself.** After two moves with nothing in return, Kritva stays at its price and asks for their figure before it moves again.
+- **Values must fit their term.** "Delivery included" is never recorded as a delivery time.
+
+### 18.2 What the principal sees
+
+- The approval lists what they also asked for. **Approving says yes to those too.** To agree only to the terms, counter with the same terms: Kritva tells them that the extras are not included.
+- A negotiation where Kritva promised to check something shows "Needs your answer". The principal adds the answer to the instructions and contacts them again. Kritva does not go back on its own.
+- A missed or finished call can be made again from the counterparty list.
+
+### 18.3 Setting up the deal
+
+- Two amounts decide the side. A price with a "lowest" below it means the principal is paid. A price with a "highest" above it means the principal pays.
+- If the opening price is past the principal's own limit, the setup asks "Are you paying, or being paid?" before the deal can go live.
+
+### 18.4 Looser checks, on purpose
+
+- The language reviewer has more exemptions, because it blocked correct replies. The checks in code on amounts, private limits and claims of agreement still run on every reply.
+- A reply reworded into another language from an already checked reply skips the language reviewer. It still passes the checks in code.
+- "My lowest is X", with no separate permission to negotiate, now counts as permission to negotiate down to X. The same applies to a highest price.
+
+### 18.5 Checking it
+
+`node --env-file=.env apps/server/scripts/run-call-scenarios.ts [--only bike,flat] [--out folder]` runs eight deals with a simulated counterparty and writes the transcripts: a bike, a laptop, a flat, tomatoes, software, a photographer, office chairs and a website. It uses the text pipeline, so it does not test hearing, speech or the phone line.

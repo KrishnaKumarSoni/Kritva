@@ -4,7 +4,7 @@
  * principal's own "make it live" action for the exact version shown in the chat.
  */
 import type { Hono } from "hono";
-import { intakeProgress, CHECKLIST_ITEMS, type IntakeConversation, type IntakeService, type MandateLibrary, type NegotiationEngine, type NegotiationRecord } from "@kritva/core";
+import { intakeProgress, CHECKLIST_ITEMS, sameLibraryInput, type IntakeConversation, type IntakeService, type MandateLibrary, type NegotiationEngine, type NegotiationRecord } from "@kritva/core";
 import { libraryView, openSessionsUsing } from "./library-routes.ts";
 
 export interface IntakeDeps {
@@ -85,7 +85,7 @@ export function intakeView(c: IntakeConversation, library: MandateLibrary, local
   const lastReady = [...c.messages].reverse().find((m) => m.card?.kind === "ready");
   const draftReady = Boolean(lastReady?.card && lastReady.card.kind === "ready" && actionable(lastReady.card.versionId));
   // The bar is full once a ready draft is on the card, or while the chat matches a confirmed revision.
-  const settled = Boolean(detail?.active) && !draftReady && !c.readyToPrepare && sameInput(c.fields, detail!.input);
+  const settled = Boolean(detail?.active) && !draftReady && !c.readyToPrepare && sameLibraryInput(c.fields, detail!.input);
   return {
     id: c.id,
     mandateId: c.mandateId,
@@ -111,8 +111,4 @@ export function intakeView(c: IntakeConversation, library: MandateLibrary, local
     // Who Kritva will contact: the mandate's list once it exists, else the people named so far in the chat.
     counterparties: (c.mandateId ? library.counterparties(c.mandateId) : (c.pendingCounterparties ?? [])).map((p) => ({ name: p.name, hasPhone: Boolean(p.phone) })),
   };
-}
-
-function sameInput(a: IntakeConversation["fields"], b: IntakeConversation["fields"]): boolean {
-  return a.title === b.title && a.principalRole === b.principalRole && a.counterpartyRole === b.counterpartyRole && (a.principalSide ?? null) === (b.principalSide ?? null) && a.publicText === b.publicText && a.privateText === b.privateText;
 }

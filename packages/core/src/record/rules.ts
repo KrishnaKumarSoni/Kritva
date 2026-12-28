@@ -73,14 +73,21 @@ export class SessionContext {
     return this.effective.get(id) as PayloadOf<T>;
   }
 
-  /** True when an outbound message carrying this offer was reported delivered in full. */
+  /**
+   * True when an outbound message carrying this offer was reported delivered in full, or cut off (they
+   * spoke over it) only once every sentence but a closing question that carries no figure had been heard.
+   */
   isCommunicated(offerId: string): boolean {
     return this.events.some((e) => {
       if (e.type !== "message") return false;
       const m = this.effective.get(e.id) as PayloadOf<"message">;
       if (m.direction !== "outbound" || !m.offerIds.includes(offerId)) return false;
       return this.events.some(
-        (d) => d.type === "delivery_reported" && (d.payload as PayloadOf<"delivery_reported">).messageId === e.id && (d.payload as PayloadOf<"delivery_reported">).status === "delivered",
+        (d) => {
+          if (d.type !== "delivery_reported") return false;
+          const report = d.payload as PayloadOf<"delivery_reported">;
+          return report.messageId === e.id && (report.status === "delivered" || (report.status === "interrupted" && heardAllButClosingQuestion(m.text, report.deliveredText ?? "")));
+        },
       );
     });
   }
@@ -91,6 +98,13 @@ export class SessionContext {
     const p = this.effective.get(offerId) as PayloadOf<"offer_extracted"> | PayloadOf<"offer_proposed">;
     return { terms: p.terms, termsHash: p.termsHash, type: event.type };
   }
+}
+
+function heardAllButClosingQuestion(text: string, heard: string): boolean {
+  const flat = (s: string) => s.replace(/\s+/g, " ").trim();
+  const parts = flat(text).split(/(?<=[.!?।])\s+/u);
+  const closing = parts.at(-1)!;
+  return parts.length > 1 && closing.endsWith("?") && !/\p{Nd}/u.test(closing) && flat(heard).startsWith(parts.slice(0, -1).join(" "));
 }
 
 export function validateNewEvent(event: NewEvent, actorInput: unknown, ctx: SessionContext): ValidationIssue[] {
@@ -368,7 +382,7 @@ export function validateNewEvent(event: NewEvent, actorInput: unknown, ctx: Sess
       if (p.decision === "countered") {
         const counter = p.counterOfferId ? ctx.payloadOf(p.counterOfferId, "offer_proposed") : null;
         if (!counter) add("payload.counterOfferId", "a counter must reference the principal's new offer, recorded before it");
-        else if (counter.termsHash === p.termsHash) add("payload.counterOfferId", "a counter must change the terms");
+        else if (counter.termsHash === p.termsHash && !request.openRequests?.length) add("payload.counterOfferId", "a counter must change the terms");
       } else if (p.counterOfferId !== null) add("payload.counterOfferId", "only a counter names a new offer");
       break;
     }

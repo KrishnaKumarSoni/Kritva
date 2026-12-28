@@ -9,6 +9,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, ApiError, type IntakeDraftSummary, type LibrarySummary, type MandateState, type NegotiationLogRow, type PrincipalSide } from "./api.ts";
 import { ChevronIcon, PlusIcon } from "./icons.tsx";
 import { SideChip, StateChip } from "./IntakeChat.tsx";
+import { needsPrincipal } from "./NegotiationLog.tsx";
 import { PageHeader } from "./PageHeader.tsx";
 
 const POLL_MS = 10_000;
@@ -85,7 +86,7 @@ export function DealsPage({ onOpen, onNew }: { onOpen: (href: string) => void; o
         sub: m.state === "draft" ? "Not live yet" : m.listingCode ? `Listing code ${m.listingCode}${m.hasOpenDraft ? " · changes not live yet" : ""}` : m.hasOpenDraft ? "Changes not live yet" : "",
         updatedAt: m.updatedAt,
         negotiations: mine.length,
-        needsYou: mine.filter((r) => r.status === "awaiting_approval").length,
+        needsYou: mine.filter(needsPrincipal).length,
         live: mine.filter((r) => r.live).length,
       };
     }),

@@ -10,7 +10,7 @@ import type { StructuredLlm } from "../llm/types.ts";
 import { hashTerms, type Actor, type Channel, type NewEvent, type OfferTerm, type PayloadOf, type RecordedEvent } from "../record/events.ts";
 import { newEventId, type NegotiationRecord } from "../record/store.ts";
 import type { DealGroups } from "../record/groups.ts";
-import { composeBrief, EXACT_TERMS_SLOT, REPLY_SCHEMA, REWORD_PROMPT } from "./compose.ts";
+import { composeBrief, EXACT_TERMS_SLOT, REPLY_SCHEMA, REWORD_PROMPT, theirLanguage } from "./compose.ts";
 import { interpretRequest, readInterpretation, type FulfillmentTerms, type InterpretInput } from "./interpret.ts";
 import { user, type Model, type ModelSettings } from "@openai/agents";
 import { eventItem, historyItems, readingContextItem, runNegotiator, StructuredLlmAgentModel, type AgentConfig, type SendOutcome } from "../agent/negotiator.ts";
@@ -22,10 +22,10 @@ import { prepareQuestions } from "../counterparty/questions.ts";
 import { gateTerms, gateWording, type GateResult } from "../governance/gate.ts";
 import { normalizeForQuoteMatch, quoteAppearsIn } from "../schema/quotes.ts";
 import { languageCheck } from "../governance/language-check.ts";
-import { bestComparableRival, decide, FOLLOW_UP_KEYS, keepContactQuestion, limitFor, wrapUpStep, type DealInput, type Interpretation, type Plan, type StrategyContext } from "./policy.ts";
-import { contactState, DEAL_ELSEWHERE_REASON, liveOffer } from "./board.ts";
+import { meetUsKey, bestComparableRival, decide, FOLLOW_UP_KEYS, keepContactQuestion, limitFor, VALIDITY_BY_PHONE, wrapUpStep, type DealInput, type Interpretation, type Plan, type StrategyContext } from "./policy.ts";
+import { ASKED_FOR_NUMBER, contactState, DEAL_ELSEWHERE_REASON, liveOffer } from "./board.ts";
 import { checkReply, findAmounts, type ReplyViolation } from "./reply-check.ts";
-import { approvedFor, projectState, publicDealTerms, type NegotiationState } from "./state.ts";
+import { coveredBy, approvedFor, heardMessages, projectState, publicDealTerms, type NegotiationState } from "./state.ts";
 import { MINIMAL_GUIDANCE, type StrategyGuidance } from "../strategy/guidance.ts";
 import { projectAllowance } from "../strategy/allowance.ts";
 
@@ -42,7 +42,7 @@ export function strayScript(text: string, language: string | null): string | nul
 }
 
 const ASKS_TO_WAIT = /\b(?:one|a|just a) (?:sec|second|moment|minute)\b|\bhold on\b|\bgive me a (?:sec|second|moment)\b|\bI(?:'m| am) (?:still )?checking\b|एक\s*(?:पल|सेकंड|सेकेंड|second|sec|मिनट)|रुकिए|(?:check|चेक|confirm|कन्फर्म) कर रही हूँ|ஒரு (?:நிமிஷம்|நொடி)/iu;
-import { clean, introduction, principalLabel, speakTerms, templateReply } from "./templates.ts";
+import { clean, introduction, principalLabel, speakTerms, subjectInSentence, templateReply } from "./templates.ts";
 
 interface PublicListingDetails {
   publicPrincipalName?: string;
@@ -85,6 +85,10 @@ export interface EngineOptions {
   onSessionClosedElsewhere?: (sessionId: string) => void;
   /** The caller's number for a session on a phone call, kept only if they agree (host-supplied, never from conversation content). */
   contactFor?: (sessionId: string) => string | null;
+  /** The name the principal gave for this session's counterparty (from their list), so Kritva can use it. */
+  counterpartyNameFor?: (sessionId: string) => string | null;
+  /** The number Kritva rang them on (host-supplied), so a decision made after the call can be told by ringing back. */
+  callBackNumberFor?: (sessionId: string) => string | null;
 }
 
 export interface TurnResult {
@@ -126,6 +130,8 @@ export class NegotiationEngine {
   readonly #onDealConcluded: EngineOptions["onDealConcluded"];
   readonly #onSessionClosedElsewhere: EngineOptions["onSessionClosedElsewhere"];
   readonly #contactFor: EngineOptions["contactFor"];
+  readonly #counterpartyNameFor: EngineOptions["counterpartyNameFor"];
+  readonly #callBackNumberFor: EngineOptions["callBackNumberFor"];
   /** Closings of the other sessions after a deal concludes (they run after the winner's turn). */
   #closing: Promise<unknown> = Promise.resolve();
 
@@ -146,6 +152,8 @@ export class NegotiationEngine {
     this.#onDealConcluded = options.onDealConcluded;
     this.#onSessionClosedElsewhere = options.onSessionClosedElsewhere;
     this.#contactFor = options.contactFor;
+    this.#counterpartyNameFor = options.counterpartyNameFor;
+    this.#callBackNumberFor = options.callBackNumberFor;
   }
 
   guidanceFor(caseId: string): StrategyGuidance {
@@ -167,7 +175,17 @@ export class NegotiationEngine {
   publicSubject(view: MandateView): string | null {
     const id = this.#subjectFacts.get(view.mandate.caseId);
     const fact = view.mandate.facts.find((f) => f.id === id && f.status === "stated" && f.disclosure === "public" && f.partyId === view.principalId);
-    return fact?.value?.type === "text" ? fact.value.value : null;
+    return fact?.value?.type === "text" ? fact.value.value : view.subject;
+  }
+
+  /** The principal's name as the other side hears it: the host's listing, else the one on their own mandate. */
+  #publicName(view: MandateView): string | undefined {
+    return this.#listingDetails.get(view.mandate.caseId)?.publicPrincipalName?.trim() || view.principalName || undefined;
+  }
+
+  /** Whether it is still available. A deal someone described as theirs to give is, for as long as they keep it live. */
+  #available(view: MandateView): boolean | undefined {
+    return this.#listingDetails.get(view.mandate.caseId)?.available ?? (view.subject && view.principalSide === "receives" ? true : undefined);
   }
 
   /**
@@ -186,7 +204,7 @@ export class NegotiationEngine {
     return {
       status: state.status,
       subject: this.publicSubject(view),
-      principalName: this.#listingDetails.get(view.mandate.caseId)?.publicPrincipalName?.trim() || null,
+      principalName: this.#publicName(view) ?? null,
       principalRole: view.principalRole,
       counterpartyRole: view.counterpartyRole,
       principalSide: view.principalSide,
@@ -207,11 +225,16 @@ export class NegotiationEngine {
     language?: string | null;
     /** On a phone call: the caller's number, used only if they agree to be called back on it. */
     contactNumber?: string | null;
+    /**
+     * A reply that passed the checks in code and is now with the reviewer, so a call can prepare its voice
+     * meanwhile. It is not sent yet and may still be refused: only a recorded reply may be said.
+     */
+    onDraft?: (text: string) => void;
   }): Promise<TurnResult | TurnError> {
     return this.#serialize(input.sessionId, () => this.#counterpartyTurn(input));
   }
 
-  async #counterpartyTurn(input: { sessionId: string; text: string; channel: Channel; messageId?: string; utteranceId?: string | null; language?: string | null; contactNumber?: string | null }): Promise<TurnResult | TurnError> {
+  async #counterpartyTurn(input: { sessionId: string; text: string; channel: Channel; messageId?: string; utteranceId?: string | null; language?: string | null; contactNumber?: string | null; onDraft?: (text: string) => void }): Promise<TurnResult | TurnError> {
     const started = performance.now();
     const { sessionId, channel } = input;
     const session = await this.#record.getSession(sessionId);
@@ -277,6 +300,50 @@ export class NegotiationEngine {
         if (turn.planned) return turn.planned.drafting.brief;
         turn.interpretMs = Math.round(performance.now() - started);
         const interp = readInterpretation(readingInput, json);
+        // On a call Kritva placed, once our figure is out, any figure they name is their side of the bargaining, however it is phrased.
+        const mainTerm = before.view.negotiable?.termId;
+        if (interp.offerKind === "enquiry" && before.calledThem && before.askHeard && interp.offerTerms.some((t) => t.termId === mainTerm)) interp.offerKind = "offer";
+        const theirMain = interp.offerTerms.find((t) => t.termId === mainTerm);
+        if ((interp.offerKind ?? "offer") === "offer" && theirMain && "amount" in theirMain.value && theirMain.value.amount === before.currentAsk && refusesFigure(input.text, before.currentAsk!, interp)) {
+          // "Not <our figure>" names our figure only to turn it down.
+          interp.offerTerms = interp.offerTerms.filter((t) => t !== theirMain);
+          interp.acceptsStatedTerms = false;
+          interp.priceConcern = "objection";
+          if (interp.offerTerms.length === 0) interp.offerKind = undefined;
+        }
+        // "Yes, that's fine. When do we meet?" answers the terms just read to them, whatever they ask next.
+        if (!interp.acceptsStatedTerms && before.status === "active" && before.pendingFinal?.communicated && interp.offerTerms.length === 0 && interp.priceConcern !== "objection"
+          && !["reject", "end"].includes(interp.intent) && !interp.isConsidering && !interp.checkAndReturn && !interp.endsNegotiation && !interp.cannotTalkNow && opensWithYes(input.text)) {
+          const { events } = await this.#record.context(sessionId);
+          const lastHeard = heardMessages(events).findLast((m) => m.direction === "outbound");
+          const said = events.find((e) => e.id === lastHeard?.id);
+          if (said && (said.payload as PayloadOf<"message">).offerIds.includes(before.pendingFinal.offerId)) interp.acceptsStatedTerms = true;
+        }
+        // "Yes, tell me today" after Kritva said it would check answers that, not the price.
+        if (interp.acceptsStatedTerms && before.status === "active" && before.calledThem && !before.pendingFinal && interp.offerTerms.length === 0 && findAmounts(input.text).length === 0 && !TAKES_IT.test(input.text)) {
+          const { events } = await this.#record.context(sessionId);
+          const lastMove = events.findLast((e) => e.type === "decision");
+          const lastHeard = heardMessages(events).findLast((m) => m.direction === "outbound");
+          if (lastHeard && (lastMove?.payload as PayloadOf<"decision"> | undefined)?.action === "wait" && findAmounts(lastHeard.text).length === 0) {
+            interp.acceptsStatedTerms = false;
+            interp.checkAndReturn = true;
+          }
+        }
+        const standing = before.counterpartyAmounts.findLast((a) => a !== before.currentAsk);
+        const main0 = before.view.negotiable;
+        if (main0 && standing !== undefined && before.calledThem && before.askHeard && before.status === "active" && interp.priceConcern === "objection" && !interp.acceptsStatedTerms && !interp.endsNegotiation && !interp.checkAndReturn && !interp.saysGoodbye && !interp.offerTerms.some((t) => t.termId === main0.termId) && !(interp.notes ?? []).some((note) => note.kind === "budget")) {
+          // On a call, turning our figure down without a new one leaves theirs standing: answer that one, don't wait for another.
+          // After every two moves of ours with nothing in return, ask first what they can do: bidding against ourselves gives the room away.
+          const { events } = await this.#record.context(sessionId);
+          const askedToMeet = events.some((e) => e.type === "question_prepared" && (e.payload as PayloadOf<"question_prepared">).issueKey === meetUsKey(before.currentAsk!));
+          if (before.movesUnanswered > 0 && before.movesUnanswered % 2 === 0 && !askedToMeet) interp.gaveNothing = true;
+          else {
+            interp.offerTerms = [...interp.offerTerms, { termId: main0.termId, value: numericValue(main0, standing) }];
+            interp.offerKind = "offer";
+            interp.standsBy = true;
+            interp.priceConcern = null;
+          }
+        }
         // An earlier, higher ask of ours quoted back ("X is too much") is never the counterparty offering more than the current ask.
         const n0 = before.view.negotiable;
         if (n0 && before.currentAsk !== null) {
@@ -349,6 +416,7 @@ export class NegotiationEngine {
         }
         turn.ctx = { sessionId, channel, agent, interp, inboundId: inbound.event.id, related, conversation, currentMessage, rephrase, language: input.language ?? null };
         turn.planned = await this.#plan(writes, turn.ctx);
+        turn.planned.drafting.onDraft = input.onDraft;
         return turn.planned.drafting.brief;
       };
 
@@ -457,7 +525,7 @@ export class NegotiationEngine {
     try {
       plan = state.status === "paused"
         ? { ...basePlan("answer", { kind: "hold", reason: "The principal paused the negotiation." }, null), action: "pause" }
-        : decide(state, ctx.interp, deal, { guidance: this.guidanceFor(state.view.mandate.caseId), freshQuestions, counterparty, listingAvailable: this.#listingDetails.get(state.view.mandate.caseId)?.available, allowance, locale: this.#locale });
+        : decide(state, ctx.interp, deal, { guidance: this.guidanceFor(state.view.mandate.caseId), freshQuestions, counterparty, listingAvailable: this.#available(state.view), allowance, locale: this.#locale });
     } catch {
       // A strategy failure never improvises: hold, offer nothing, and say we will come back.
       plan = { ...basePlan("answer", { kind: "hold", reason: "The strategy could not choose a move; nothing was offered." }, null), action: "wait", notice: "check_with_principal" };
@@ -469,10 +537,14 @@ export class NegotiationEngine {
     // Kritva introduces itself once, on its first real reply (a pause notice doesn't count).
     plan.turnIndex = outboundCount(history);
     plan.introduce = !alreadyIntroduced(history) && plan.notice !== "paused" && plan.notice !== "ended";
+    plan.outbound = ctx.channel === "voice" && state.calledThem;
     const prepared = state.mandateRevision;
 
-    // A change while waiting for approval supersedes the pending request.
-    if (state.status === "awaiting_approval" && plan.move !== "await_approval" && plan.move !== "closed") {
+    // A change while waiting for approval supersedes the pending request. A question, a goodbye or "I'm going
+    // into a meeting" changes nothing: what the principal was asked still stands.
+    const changesNothing = plan.move === "answer" && !plan.offer && !ctx.interp.endsNegotiation && ctx.interp.newTerms.length === 0 && (ctx.interp.offerConditions ?? []).length === 0
+      && (ctx.interp.offerTerms.length === 0 || ctx.interp.offerKind === "enquiry" || ctx.interp.offerKind === "interest");
+    if (state.status === "awaiting_approval" && plan.move !== "await_approval" && plan.move !== "closed" && !changesNothing) {
       await writes.put({ id: newEventId(), type: "status_changed", channel: null, payload: { from: "awaiting_approval", to: "active", reason: "The counterparty changed the terms; the pending approval no longer applies." } }, ctx.agent);
       plan.notice ??= "terms_changed";
       state = projectState(await this.#record.context(ctx.sessionId));
@@ -581,21 +653,26 @@ export class NegotiationEngine {
           acceptanceId: null,
           purpose: "exception",
           breachedRuleIds: gate.breachedRuleIds,
-          requestedAction: "Offer these exact terms as a one-off exception. Your standing limits do not change.",
+          requestedAction: gate.breachedRuleIds.length > 0 ? "Offer these exact terms as a one-off exception. Your standing limits do not change." : "Agree to these exact terms, which is what they offered. Nothing is confirmed to them until you decide.",
+          ...openRequestsOf(state, plan),
         },
       },
       ctx.agent,
     );
     await writes.put({ id: newEventId(), type: "status_changed", channel: null, payload: { from: state.status, to: "awaiting_approval", reason: "These terms need the principal's exception approval." } }, ctx.agent);
-    await writes.put({ id: newEventId(), type: "decision", channel: null, payload: { kind: "request_approval", reason: "The terms cross a limit the principal may approve an exception to; asking before offering.", relatedEventIds: [...ctx.related, offerId] } }, ctx.agent);
+    await writes.put({ id: newEventId(), type: "decision", channel: null, payload: { kind: "request_approval", reason: gate.breachedRuleIds.length > 0 ? "The terms cross a limit the principal may approve an exception to; asking before offering." : "The principal decides on their offer; asking before anything is confirmed.", relatedEventIds: [...ctx.related, offerId] } }, ctx.agent);
     const holding = basePlan("await_approval", { kind: "request_approval", reason: "Waiting for the principal's exception decision." }, null);
     holding.notice = "check_with_principal";
     // Recap their offer as theirs, then the wrap-up starts: how long it stands.
-    holding.recap = terms;
+    holding.recap = plan.leaving ? undefined : terms;
     const after = projectState(await this.#record.context(ctx.sessionId));
-    if (wrapUpStep(after, offerId, context) === "validity") {
-      const question = { key: FOLLOW_UP_KEYS.validity, kind: "follow_up" as const, text: "How long does your offer stand?", purpose: "Find out how long their offer stands, for example whether it is good till tonight. Ask only this. Never suggest it is agreed." };
-      holding.followUp = { step: "validity", offerId, contact: after.followUp.contact };
+    if (plan.leaving) {
+      holding.notice = null;
+      holding.followUp = { step: "close", offerId, contact: after.onlyByPhone ? "call" : after.followUp.contact };
+      holding.endCall = true;
+    } else if (wrapUpStep(after, offerId, context) === "validity") {
+      const question = after.onlyByPhone ? { key: FOLLOW_UP_KEYS.validity, kind: "follow_up" as const, ...VALIDITY_BY_PHONE } : { key: FOLLOW_UP_KEYS.validity, kind: "follow_up" as const, text: "How long does your offer stand?", purpose: "Find out how long their offer stands, for example whether it is good till tonight. Ask only this. Never suggest it is agreed." };
+      holding.followUp = { step: "validity", offerId, contact: after.onlyByPhone ? "call" : after.followUp.contact };
       holding.ask = context.counterparty ? await this.#strategyQuestion(writes, context.counterparty as CounterpartyModel, question, ctx.inboundId, ctx.agent) : null;
     }
     return { plan: holding, state, prepared: state.mandateRevision, offerIds: [], exception: true, drafting: this.#drafting(state, holding, ctx.conversation, ctx.currentMessage, ctx.channel, ctx.language) };
@@ -709,7 +786,7 @@ export class NegotiationEngine {
       );
       if (plan.move === "request_approval") {
         await writes.put(
-          { id: newEventId(), type: "approval_requested", channel: null, payload: { offerId: accepted.offerId, termsHash: accepted.termsHash, mandateRevision: state.mandateRevision, acceptanceId: acceptance.id, purpose: "acceptance", breachedRuleIds: [], requestedAction: "Agree to these exact terms, which the other party has accepted." } },
+          { id: newEventId(), type: "approval_requested", channel: null, payload: { offerId: accepted.offerId, termsHash: accepted.termsHash, mandateRevision: state.mandateRevision, acceptanceId: acceptance.id, purpose: "acceptance", breachedRuleIds: [], requestedAction: "Agree to these exact terms, which the other party has accepted.", ...openRequestsOf(state, plan) } },
           agent,
         );
         await writes.put({ id: newEventId(), type: "status_changed", channel: null, payload: { from: state.status, to: "awaiting_approval", reason: "Counterparty accepted; waiting for the principal's approval." } }, agent);
@@ -733,10 +810,10 @@ export class NegotiationEngine {
   /** Everything one reply's wording depends on: the plan, public content and the brief the agent reads. */
   #drafting(state: NegotiationState, plan: Plan, conversation: Conversation, currentMessage: string | null = null, channel: Channel = "text", language: string | null = null): Drafting {
     const subject = this.publicSubject(state.view);
-    const publicPrincipalName = this.#listingDetails.get(state.view.mandate.caseId)?.publicPrincipalName?.trim();
+    const publicPrincipalName = this.#publicName(state.view);
     const publicTerms = publicDealTerms(state);
     const offerInvitedRecently = invitedOfferRecently(conversation);
-    const brief = composeBrief({ view: state.view, plan, publicTerms, publicPrincipalName, conversation, theirMessage: currentMessage, locale: this.#locale, outcome: state.outcome.kind, offerInvitedRecently, channel: channel === "voice" ? "voice" : "text", language });
+    const brief = composeBrief({ view: state.view, plan, publicTerms, publicPrincipalName, subject, theirName: this.#counterpartyNameFor?.(state.sessionId) ?? null, conversation, theirMessage: currentMessage, locale: this.#locale, outcome: state.outcome.kind, offerInvitedRecently, channel: channel === "voice" ? "voice" : "text", language });
     return {
       state, plan, conversation, currentMessage, subject, publicPrincipalName, publicTerms, offerInvitedRecently, brief,
       previousReply: [...conversation].reverse().find((c) => c.speaker === "agent")?.text ?? null,
@@ -808,14 +885,18 @@ export class NegotiationEngine {
    *   writer is asked once for a better reply, and the rewrite is sent even if it still has them. Style
    *   never forces the template fallback; the conversation guide is what shapes it.
    */
-  async #checkDraft(writes: Writer, d: Drafting, composed: { text: string; question: string | null; skipQuestionBecause?: string | null }, agent: Actor): Promise<{ ok: true; text: string; question: string | null } | { ok: false; violations: Array<{ rule: string; detail: string }>; draft: string }> {
+  async #checkDraft(writes: Writer, d: Drafting, composed: { text: string; question: string | null; skipQuestionBecause?: string | null }, agent: Actor, trustedRewording = false): Promise<{ ok: true; text: string; question: string | null } | { ok: false; violations: Array<{ rule: string; detail: string }>; draft: string }> {
     const { state, plan, conversation, currentMessage, subject, publicPrincipalName, publicTerms, previousReply } = d;
     const fail = async (text: string, violations: Array<{ rule: ReplyViolation["rule"]; detail: string }>, record = true) => {
       if (record) await this.#block(writes, text, violations, agent);
       return { ok: false as const, violations, draft: text };
     };
     const style: Array<{ rule: ReplyViolation["rule"]; detail: string }> = [];
-    const styleRule = (detail: string) => style.push({ rule: "style", detail });
+    // On a call a rewrite costs them a silence, so there only what changes the substance is asked again.
+    const voice = d.brief.channel === "voice";
+    const styleRule = (detail: string, essential = false) => {
+      if (essential || !voice) style.push({ rule: "style", detail });
+    };
     let draft = clean(composed.text);
     if (!draft) return fail(composed.text, [{ rule: "action_mismatch", detail: "The reply was empty." }], false);
     let insertedTerms: string | null = null;
@@ -838,30 +919,45 @@ export class NegotiationEngine {
     if (previousReply && opener(draft) === opener(previousReply)) styleRule("The reply opened the same way as your previous reply. Open differently.");
     // A reply is the answer, said after Kritva has worked it out: it never asks them to wait or says it
     // is checking right now (the person represented decides after the conversation).
-    if (ASKS_TO_WAIT.test(draft)) styleRule("Never ask them to wait or say you are checking right now. Say what happens next instead (for example that you'll check and come back to them).");
+    if (ASKS_TO_WAIT.test(draft)) styleRule("Never ask them to wait or say you are checking right now. Say what happens next instead (for example that you'll check and come back to them).", true);
     // One language and its own script per reply: a word in another script (Tamil in an English reply) is wrong.
     const replyLanguage = typeof d.brief.reply_language === "string" ? d.brief.reply_language : null;
     const stray = strayScript(draft, replyLanguage);
     if (stray) return fail(draft, [{ rule: "wrong_script", detail: `The reply must be in ${replyLanguage} only, in its own script, but it has ${stray} script in it. Write every word in ${replyLanguage}.` }], false);
+    // Their own sentence said back whole is not a reply, whoever wrote it that way.
+    if (currentMessage && echoes(draft, currentMessage)) return fail(draft, [{ rule: "style", detail: "The reply repeats their own sentence. Answer it in your own words." }], false);
+    const madeUp = inventedTime(draft, [currentMessage ?? "", ...conversation.map((m) => m.text), ...state.view.publicFacts, ...state.view.defaultPackage.map((t) => formatValue(t.value, this.#locale)), state.followUp.bestTime ?? ""]);
+    if (madeUp) return fail(draft, [{ rule: "invented_time", detail: `Nobody said "${madeUp}". Never set a time yourself: ask them, or say it will be arranged.` }], false);
+    // The side that receives the price lets it go *for* an amount; without "में" the Hindi says Kritva pays it.
+    if (state.view.principalSide === "receives") draft = draft.replace(/(\p{Sc}\s?\d[\d,.]*\d|\d[\d,]*\d(?:\s+रुपये|\s+रुपए))\s+(दे (?:सकती|सकता|दूँगी|दूंगी))/gu, "$1 में $2");
+    // The other way round when they pay: "X में दे सकती" would be handing the goods over at X.
+    if (state.view.principalSide === "pays") draft = draft.replace(/(\p{Sc}\s?\d[\d,.]*\d|\d[\d,]*\d(?:\s+रुपये|\s+रुपए)?)\s+में\s+(दे (?:सकती|सकता|दूँगी|दूंगी))/gu, "$1 $2");
     // While paused or ended, nothing that negotiates reaches them.
     if ((plan.notice === "paused" || plan.notice === "ended") && (findAmounts(draft).length > 0 || draft.includes("?"))) {
       return fail(draft, [{ rule: "action_mismatch", detail: `The conversation is ${plan.notice}: mention no amount, offer or question.` }]);
     }
     const exactTerms = plan.move === "state_final_terms" || plan.move === "confirm_agreement";
+    // A read-back that forgot to ask whether it is right only lacks its question: add it in their language.
+    if (plan.move === "state_final_terms" && draft.split(EXACT_TERMS_SLOT).length === 2 && !draft.includes("?")) {
+      const ask = IS_THIS_RIGHT[replyLanguage ?? ""];
+      if (ask) draft = `${draft.trim().replace(/[\s,;:।.]+$/u, "")}${/^(?:Hindi|Marathi|Bengali)$/.test(replyLanguage!) ? "।" : "."} ${ask}`;
+    }
     const framing = draft.split(EXACT_TERMS_SLOT);
-    if (exactTerms && plan.offer && framing.length === 2 && !findAmounts(framing.join(" ")).length && (plan.move !== "state_final_terms" || framing[1]!.includes("?") || /\bconfirm\b/i.test(framing[1]!))) {
-      const terms = speakTerms(state.view, plan.offer.terms, this.#locale);
+    if (exactTerms && plan.offer && framing.length === 2 && onlyKnownFigures(framing.join(" "), plan.offer.terms, subject) && (plan.move !== "state_final_terms" || framing[1]!.includes("?") || (!NOT_LATIN.test(framing.join(" ")) && /\bconfirm\b/i.test(framing[1]!)))) {
+      const foreign = NOT_LATIN.test(framing.join(" "));
+      const terms = speakTerms(state.view, plan.offer.terms, this.#locale, !foreign);
       const [before, after] = framing as [string, string];
       // Inside a sentence ("The agreed terms are ...") the subject is not capitalised.
-      const midSentence = before.trim().length > 0 && !/[.!?:]\s*$/.test(before);
-      const lead = subject && midSentence ? subject.charAt(0).toLowerCase() + subject.slice(1) : subject;
+      const midSentence = !foreign && before.trim().length > 0 && !/[.!?:।]\s*$/.test(before);
+      const lead = subject && midSentence ? subjectInSentence(subject) : subject;
       insertedTerms = clean(lead ? `${lead}, ${terms}` : terms);
       // A comma continues the sentence; any other words after the terms start a new, capitalised one.
       const rest = after.trimStart();
       // "... [[TERMS]] instead." keeps a short trailing word in the same sentence rather than starting a new one with it.
-      const ending = !rest || /^[.!?,;:]/.test(rest) || /^(?:instead|then|too|as well)\b/i.test(rest) ? after : `. ${rest.charAt(0).toUpperCase()}${rest.slice(1)}`;
+      // In another script, a question or thanks right after the terms needs a pause; words that belong to them (a case ending, a verb) do not.
+      const ending = foreign ? (/^(?:क्या|आपका|आपके|thank|thanks|धन्यवाद|शुक्रिया|நன்றி)/iu.test(rest) ? `। ${rest}` : after) : !rest || /^[.!?,;:]/.test(rest) || /^(?:instead|then|too|as well)\b/i.test(rest) ? after : `. ${rest.charAt(0).toUpperCase()}${rest.slice(1)}`;
       draft = clean(before + insertedTerms + ending);
-      if (!/[.!?]["'”’)]?$/.test(draft)) draft = `${draft}.`;
+      if (!/[.!?।]["'”’)]?$/.test(draft)) draft = `${draft}.`;
     } else if (exactTerms || framing.length !== 1) {
       return fail(draft, [{ rule: "missing_condition", detail: "The reply did not leave one slot for the complete checked terms." }]);
     }
@@ -869,7 +965,7 @@ export class NegotiationEngine {
       if (draft.includes("?")) {
         styleRule("The reply asked a different question from the selected move.");
         question = null;
-      } else if (/[^\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}]/u.test(draft) && !/[^\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}]/u.test(question)) {
+      } else if (NOT_LATIN.test(draft) && !NOT_LATIN.test(question)) {
         // The selected question is written in English; pasted onto a Hindi or Tamil reply it mixes languages.
         styleRule("Ask the selected question yourself, in the language of your reply, at the end.");
         question = null;
@@ -882,8 +978,11 @@ export class NegotiationEngine {
     const ownWords = draft;
     if (plan.introduce) {
       const opening = draft.split(/(?<=[.!?])\s+/, 2).join(" ");
-      if (!/\bkritva\b/i.test(opening)) draft = `${introduction(state.view, publicPrincipalName)} ${draft}`;
-      else if (!quoteAppearsIn(opening, publicPrincipalName || principalLabel(state.view))) styleRule("The introduction must say whose assistant Kritva is, using who_you_represent.");
+      // The fixed introduction is English: put in front of a reply in another script it would mix languages.
+      if (!NAMES_KRITVA.test(opening) && !NOT_LATIN.test(opening)) draft = `${introduction(state.view, publicPrincipalName)} ${draft}`;
+      else if (!NAMES_KRITVA.test(opening) && /\p{Script=Devanagari}/u.test(opening)) styleRule("Introduce yourself first, as Kritva, and say who you are speaking for.", true);
+      // Another script writes the name or role its own way, so only Latin wording is matched.
+      else if (!NOT_LATIN.test(opening) && !quoteAppearsIn(opening, publicPrincipalName || principalLabel(state.view))) styleRule("The introduction must say whose assistant Kritva is, using who_you_represent.");
     }
     const wording = gateWording(state, plan, draft);
     if (wording.decision !== "allow") return fail(draft, wording.reasons.map((r) => ({ rule: r.rule as ReplyViolation["rule"], detail: r.detail })));
@@ -895,21 +994,23 @@ export class NegotiationEngine {
     const priceJustSaid = state.currentAsk !== null && findAmounts(lastReply).includes(state.currentAsk);
     // The first time the price matters to the answer, they hear it.
     const priceNeverSaid = state.currentAsk !== null && !conversation.some((m) => m.speaker === "agent" && findAmounts(m.text).includes(state.currentAsk!));
-    if (priceNeverSaid && ["answer_enquiry", "price_pressure", "explain_price", "compare_terms", "hold"].includes(plan.move) && !findAmounts(draft).includes(state.currentAsk!)) {
-      styleRule("They have not heard the current price from you yet: tell them what it is.");
+    if (priceNeverSaid && (plan.lead === "our_price" || ["answer_enquiry", "price_pressure", "explain_price", "compare_terms", "hold"].includes(plan.move)) && !findAmounts(draft).includes(state.currentAsk!)) {
+      styleRule("They have not heard the current price from you yet: tell them what it is.", true);
     }
     const answers = plan.publicTermAnswers ?? [];
     for (const answer of answers) {
       if (priceJustSaid && answers.length > 1 && answer.termId === state.view.negotiable?.termId) continue;
       const value = answer.value;
       const given = value.type === "money" ? findAmounts(draft).includes(value.amount as number) : (value.type === "text" || value.type === "date_text") ? normalizeForQuoteMatch(draft).includes(normalizeForQuoteMatch(value.value)) : true;
-      if (!given) styleRule("Give the value they asked about.");
+      if (!given) styleRule("Give the value they asked about.", true);
     }
     // A figure they gave (an offer, a budget, an amount they asked about) is acknowledged as theirs before ours.
     const theirFigure = plan.move === "counter" ? (plan.respondingTo ?? plan.statedBudget ?? plan.enquiredAmount) : undefined;
     if (theirFigure !== undefined && theirFigure !== null && !findAmounts(draft).includes(theirFigure)) {
       styleRule(`Acknowledge the figure they gave (${state.view.negotiable ? formatValue(numericValue(state.view.negotiable, theirFigure), this.#locale) : theirFigure}) as theirs before your offer.`);
     }
+    // Checked wording put into their language: the code checks above still hold its amounts, commitments and script.
+    if (trustedRewording) return { ok: true, text: draft, question };
     const checkedTerms = (plan.offer?.terms ?? []).map((t) => `${state.space.terms.find((x) => x.termId === t.termId)?.name ?? t.termId}: ${formatValue(t.value, this.#locale)}`);
     const permittedFacts = [...state.view.publicFacts];
     // Every current public term is shared with the other party, so restating it is never an invented fact.
@@ -939,11 +1040,17 @@ export class NegotiationEngine {
     const who = publicPrincipalName ? `${principalLabel(state.view)} (${publicPrincipalName})` : principalLabel(state.view);
     const step = plan.followUp?.step;
     if (step === "approved" && plan.approvalGranted) permittedFacts.push(`${who} has approved these exact terms. Nothing is agreed until the other party says yes again.`);
+    for (const name of [...plan.unresolved, ...(plan.willCheck ?? []), ...(plan.openRequests ?? [])]) permittedFacts.push(`${name} is not confirmed or decided yet; Kritva can ask ${who} about it.`);
+    if (state.status === "awaiting_approval" || plan.move === "request_approval" || plan.move === "await_approval") permittedFacts.push(`${who} has not decided yet, so nothing is final. Kritva will ${state.onlyByPhone ? "call the other party back" : "get back to the other party"} once ${who} decides.`);
+    for (const name of plan.notIncluded ?? []) permittedFacts.push(`${who} did not agree to what the other party asked for: ${name}. These terms are without it.`);
+    for (const name of plan.alsoAgreed ?? []) permittedFacts.push(`${who} also said yes to what the other party asked for: ${name}.`);
+    if (plan.willCheck) permittedFacts.push(`Kritva will check with ${who} and get back to the other party.`);
     if (step === "countered") permittedFacts.push(`${who} can do these terms instead of the ones the other party accepted.`);
     if (step === "declined") permittedFacts.push(`${who} can't do the terms the other party accepted. There is no agreement.`);
     if (step === "close" || step === "validity" || step === "contact" || step === "phone") permittedFacts.push(`These terms wait for ${who}'s approval. Kritva will get back to the other party once ${who} decides.`);
     if (plan.followUp?.messageFromPrincipal) permittedFacts.push(`${who} asked Kritva to pass this on: "${plan.followUp.messageFromPrincipal}"`);
     if (subject) permittedFacts.push(subject);
+    if (style.length === 0 || d.attempts >= 2) d.onDraft?.(draft);
     const language = await languageCheck(this.#llm, {
       // The checker reviews generated words. The inserted terms already passed the structured gate and the final code check.
       reply: insertedTerms ? draft.replace(insertedTerms, EXACT_TERMS_SLOT) : draft,
@@ -999,8 +1106,10 @@ export class NegotiationEngine {
 
   /**
    * One model call that says checked fallback wording the way Kritva talks, in the conversation's language.
-   * It must carry exactly the same amounts and pass every check a draft passes; otherwise null, and the
-   * fixed wording is sent. Nothing is relaxed.
+   * It must carry exactly the same amounts and pass every code check a draft passes. In English the language
+   * reviewer reads it too, since the fixed wording can be sent instead. In another language the reviewer is
+   * skipped: refusing the rewording there would put an English sentence into their conversation. It is tried
+   * twice; then null, and the fixed wording is sent.
    */
   async #reword(writes: Writer, d: Drafting, checked: string, agent: Actor): Promise<{ text: string; question: string | null } | null> {
     const { state, plan } = d;
@@ -1010,23 +1119,28 @@ export class NegotiationEngine {
       if (!terms || !source.includes(terms)) return null;
       source = source.replace(terms, EXACT_TERMS_SLOT);
     }
-    const sameAmounts = (a: string, b: string) => JSON.stringify(findAmounts(a).sort()) === JSON.stringify(findAmounts(b).sort());
-    try {
-      const brief = d.brief as { channel?: unknown; reply_language?: unknown; who_you_represent?: unknown };
-      const response = await this.#llm.generate({
-        purpose: "reword_checked_reply",
-        system: REWORD_PROMPT,
-        // A reply that neither closes nor already asks something still hands the turn back (the guide's way forward).
-        messages: [{ role: "user", content: JSON.stringify({ checked_reply: source, hand_back: !source.includes("?") && plan.action !== "wait" && !plan.opening && !plan.notice && ["counter", "hold", "price_pressure", "answer", "answer_public_terms", "explain_price", "acknowledge_budget", "answer_enquiry", "explore_objection", "compare_terms"].includes(plan.move), their_message: d.currentMessage, channel: brief.channel ?? "text", reply_language: brief.reply_language ?? null, who_you_represent: brief.who_you_represent ?? null, recent_conversation: d.conversation.slice(-4) }, null, 2) }],
-        schema: { name: "kritva_reworded_reply", jsonSchema: REPLY_SCHEMA },
-      });
-      const { text } = (response.json ?? {}) as { text?: unknown };
-      if (typeof text !== "string" || !text.trim() || !sameAmounts(text, source)) return null;
-      const result = await this.#checkDraft(writes, d, { text, question: null }, agent);
-      return result.ok ? { text: result.text, question: result.question } : null;
-    } catch {
-      return null;
+    const sameAmounts = (a: string, b: string) => JSON.stringify([...new Set(findAmounts(a))].sort()) === JSON.stringify([...new Set(findAmounts(b))].sort());
+    const brief = d.brief as { channel?: unknown; reply_language?: unknown; who_you_represent?: unknown };
+    const inTheirLanguage = typeof brief.reply_language === "string" && !/^english/i.test(brief.reply_language);
+    const handsBack = !source.includes("?") && plan.action !== "wait" && !plan.opening && !plan.notice && ["counter", "hold", "price_pressure", "answer", "answer_public_terms", "explain_price", "acknowledge_budget", "answer_enquiry", "explore_objection", "compare_terms"].includes(plan.move);
+    for (let attempt = 0; attempt < (inTheirLanguage ? 2 : 1); attempt += 1) {
+      try {
+        const response = await this.#llm.generate({
+          purpose: "reword_checked_reply",
+          system: REWORD_PROMPT,
+          // A reply that neither closes nor already asks something still hands the turn back (the guide's way forward).
+          messages: [{ role: "user", content: JSON.stringify({ checked_reply: source, hand_back: handsBack, their_message: typeof brief.reply_language === "string" ? null : d.currentMessage, channel: brief.channel ?? "text", reply_language: brief.reply_language ?? null, who_you_represent: brief.who_you_represent ?? null, recent_conversation: d.conversation.filter((m) => m.speaker === "agent").slice(-2) }, null, 2) }],
+          schema: { name: "kritva_reworded_reply", jsonSchema: REPLY_SCHEMA },
+        });
+        const { text } = (response.json ?? {}) as { text?: unknown };
+        if (typeof text !== "string" || !text.trim() || !sameAmounts(text, source)) continue;
+        const result = await this.#checkDraft(writes, d, { text, question: null }, agent, inTheirLanguage);
+        if (result.ok) return { text: result.text, question: result.question };
+      } catch {
+        continue;
+      }
     }
+    return null;
   }
 
   /** Records an agent offer (with its previous version and tactic). With check: also its deal-space check. */
@@ -1050,6 +1164,7 @@ export class NegotiationEngine {
       assessment: plan.assessment ? { verdict: plan.assessment.verdict, drivers: plan.assessment.drivers.map((d) => d.slice(0, 500)) } : null,
       mandateRevision: state.mandateRevision,
       guidance: this.guidanceFor(state.view.mandate.caseId).id,
+      ...(plan.toCheck?.length ? { toCheck: plan.toCheck.slice(0, 20) } : {}),
       allowance: plan.allowance
         ? { earned: plan.allowance.earned, used: plan.allowance.used, remaining: plan.allowance.remaining, entries: plan.allowance.entries.slice(-30).map((e) => ({ offerId: e.offerId, kind: e.kind, commitment: e.commitment.slice(0, 500), earned: e.earned, used: e.used })) }
         : null,
@@ -1119,7 +1234,7 @@ export class NegotiationEngine {
           if (recheck?.result === "fits" || stillWaivable) {
             // The request was made under the old revision; ask again under the new one.
             await writes.put(
-              { id: newEventId(), type: "approval_requested", channel: null, payload: { offerId: pending.offerId, termsHash: pending.termsHash, mandateRevision: after.mandateRevision, acceptanceId: pending.acceptanceId, purpose: pending.purpose, breachedRuleIds: stillWaivable ? recheck!.findings.filter((f) => f.status === "conflict").map((f) => f.ruleId!) : [], requestedAction: pending.requestedAction || "Approve these exact terms under the revised mandate." } },
+              { id: newEventId(), type: "approval_requested", channel: null, payload: { offerId: pending.offerId, termsHash: pending.termsHash, mandateRevision: after.mandateRevision, acceptanceId: pending.acceptanceId, purpose: pending.purpose, ...(pending.openRequests.length > 0 ? { openRequests: pending.openRequests } : {}), breachedRuleIds: stillWaivable ? recheck!.findings.filter((f) => f.status === "conflict").map((f) => f.ruleId!) : [], requestedAction: pending.requestedAction || "Approve these exact terms under the revised mandate." } },
               agent,
             );
           } else {
@@ -1260,13 +1375,15 @@ export class NegotiationEngine {
       let counter: OfferTerm[] | null = null;
       if (decision === "countered") {
         const changes = input.counterTerms ?? [];
-        if (changes.length === 0) return { ok: false, code: "invalid_counter", message: "Give the terms you want to offer instead." };
+        // The same terms again are a real answer when they also asked for something: yes to these, without that.
+        const withoutExtras = pending.openRequests.length > 0;
+        if (changes.length === 0 && !withoutExtras) return { ok: false, code: "invalid_counter", message: "Give the terms you want to offer instead." };
         let terms = pendingTerms;
         for (const t of changes) {
           if (!state.view.terms.has(t.termId)) return { ok: false, code: "invalid_counter", message: "That counter names a term these instructions don't have." };
           terms = withTerm(terms, t.termId, t.value);
         }
-        if (hashTerms(terms) === pending.termsHash) return { ok: false, code: "invalid_counter", message: "That counter is the same as the offer. Approve it instead." };
+        if (hashTerms(terms) === pending.termsHash && !withoutExtras) return { ok: false, code: "invalid_counter", message: "That counter is the same as the offer. Approve it instead." };
         const gate = gateTerms(state, basePlan("state_final_terms", { kind: "state_final_terms", reason: "The principal's counter." }, { terms, basis: "final_terms" }), state.mandateRevision);
         if (gate.decision !== "allow") return { ok: false, code: "invalid_counter", message: `Kritva can't offer that under your current instructions: ${gate.reasons[0]?.detail ?? "it doesn't fit them"}` };
         counter = terms;
@@ -1294,13 +1411,16 @@ export class NegotiationEngine {
         await writes.put({ id: newEventId(), type: "decision", channel: null, payload: { kind: decision === "approved" ? "state_final_terms" : decision === "countered" ? "counter" : "end", reason: decision === "approved" ? "Principal approved; follow up and agree only on their yes." : decision === "countered" ? "Principal countered; put the new terms to them." : "Principal declined the terms.", relatedEventIds: [response.id], action: decision === "declined" ? "end" : "propose", mandateRevision: state.mandateRevision } }, agent);
 
         const after = projectState(await this.#record.context(input.sessionId));
-        const via: "text" | "voice" | "call" = after.callConnected ? "voice" : (after.followUp.contact === "call" || after.followUp.contact === "whatsapp") && after.followUp.phone ? "call" : "text";
+        // Someone Kritva rang who has never written has no chat open, whatever they said they prefer: the way back is the phone.
+        const askedForCall = after.onlyByPhone || after.followUp.contact === "call" || after.followUp.contact === "whatsapp";
+        const phone = (askedForCall ? after.followUp.phone : null) ?? (askedForCall || (after.calledThem && after.followUp.contact === null) ? this.#callBackNumberFor?.(input.sessionId)?.replace(/\D/g, "") : null) ?? null;
+        const via: "text" | "voice" | "call" = after.callConnected ? "voice" : phone ? "call" : "text";
         const sent = via === "call" ? null : await this.#sendFollowUp(writes, after, via, false);
         return {
           ok: true,
           reply: sent?.reply ?? null,
           endCall: false,
-          followUp: { via, phone: via === "call" ? after.followUp.phone : null },
+          followUp: { via, phone: via === "call" ? phone : null },
           events: writes.created,
           state: projectState(await this.#record.context(input.sessionId)),
           timings: { interpretMs: 0, composeMs: 0, totalMs: Math.round(performance.now() - started) },
@@ -1368,6 +1488,8 @@ export class NegotiationEngine {
       plan = basePlan("state_final_terms", { kind: "state_final_terms", reason: d.decision === "approved" ? "The principal approved: ask them to confirm again; only their yes records the agreement." : "The principal countered: put the new terms to them." }, { terms, basis: "final_terms" });
       plan.action = "propose";
       plan.approvalGranted = d.decision === "approved";
+      if (plan.approvalGranted && state.alsoAgreed.length > 0) plan.alsoAgreed = state.alsoAgreed;
+      if (d.decision === "countered" && state.notIncluded.length > 0) plan.notIncluded = state.notIncluded;
     }
     plan.followUp = { step, callBack, contact: state.followUp.contact, expired: validUntil !== null && Date.parse(validUntil) < this.#now().getTime(), messageFromPrincipal: d.messageToCounterparty };
     plan.introduce = callBack;
@@ -1421,7 +1543,7 @@ export class NegotiationEngine {
    */
   async #recordAgreement(writes: Writer, state: NegotiationState, a: { offerId: string; terms: OfferTerm[]; termsHash: string; acceptanceId: string; approvalId: string | null }, agent: Actor, claim?: () => Promise<boolean>): Promise<{ recorded: boolean }> {
     if (claim && !(await claim())) return { recorded: false };
-    const event: NewEvent = { id: newEventId(), type: "agreement_recorded", channel: null, payload: { offerId: a.offerId, terms: a.terms, termsHash: a.termsHash, mandateRevision: state.mandateRevision, acceptanceId: a.acceptanceId, approvalId: a.approvalId } };
+    const event: NewEvent = { id: newEventId(), type: "agreement_recorded", channel: null, payload: { offerId: a.offerId, terms: a.terms, termsHash: a.termsHash, mandateRevision: state.mandateRevision, acceptanceId: a.acceptanceId, approvalId: a.approvalId, ...(state.alsoAgreed.length > 0 ? { alsoAgreed: state.alsoAgreed.slice(0, 40) } : {}) } };
     const group = this.#groups?.groupOf(state.sessionId) ?? null;
     if (!group || !this.#groups) {
       await writes.put(event, agent);
@@ -1460,8 +1582,8 @@ export class NegotiationEngine {
   }
 
   /**
-   * The deal went to another counterparty: close this session politely. Fixed wording from code (no
-   * model call): the news, nothing about the other deal, and a request to keep their contact.
+   * The deal went to another counterparty: close this session politely. The wording is code's, said in
+   * their language: the news, nothing about the other deal, and a request to keep their contact.
    */
   closeForDealElsewhere(input: { sessionId: string }): Promise<TurnResult | TurnError> {
     return this.#serialize(input.sessionId, async () => {
@@ -1477,12 +1599,13 @@ export class NegotiationEngine {
       try {
         const plan = basePlan("end_negotiation", { kind: "end", reason: DEAL_ELSEWHERE_REASON }, null);
         plan.action = "end";
-        plan.end = { requestedBy: "principal", reason: DEAL_ELSEWHERE_REASON, unresolved: [], line: null };
+        plan.end = { requestedBy: "principal", reason: DEAL_ELSEWHERE_REASON, unresolved: [], line: null, elsewhere: true };
         await writes.put({ id: newEventId(), type: "decision", channel: null, payload: this.#decisionPayload(plan, state, []) }, agent);
         await writes.put({ id: newEventId(), type: "status_changed", channel: null, payload: { from: state.status, to: "no_agreement", reason: DEAL_ELSEWHERE_REASON, requestedBy: "system", outcome: "went_elsewhere" } }, system);
-        const who = this.#listingDetails.get(state.view.mandate.caseId)?.publicPrincipalName?.trim() || principalLabel(state.view);
+        const who = this.#publicName(state.view) || principalLabel(state.view);
         const ask = channel === "voice" ? "Can I keep your number in case it falls through?" : "Would you like to leave your number in case it falls through?";
-        const text = `${channel === "voice" ? "Sorry to cut in. " : ""}I've just heard from ${who}: they've agreed terms with someone else, so I can't take this one further. ${ask}`;
+        const news = `${channel === "voice" ? "Sorry to cut in. " : ""}I've just heard from ${who}: they've agreed terms with someone else, so I can't take this one further. ${ask}`;
+        const text = await this.#fixedLine(writes, state, plan, news, channel, agent);
         await this.#recordGate(writes, plan, { decision: "allow", reasons: [], mandateRevision: state.mandateRevision, termsHash: null, breachedRuleIds: [] }, "send", null, agent);
         const sent = await writes.put({ id: newEventId(), type: "message", channel, payload: { direction: "outbound", speakerPartyId: state.view.principalId, text, utteranceId: null, offerIds: [] } }, agent);
         this.#onSessionClosedElsewhere?.(input.sessionId);
@@ -1503,7 +1626,7 @@ export class NegotiationEngine {
   /**
    * After a session closed because the deal went elsewhere, their next message answers "can I keep
    * your number?". Read in code (yes, no, or a number), saved as the approval flow's follow_up_noted
-   * (keepContact, phone), and answered with fixed wording. Returns null when this is not that answer.
+   * (keepContact, phone), and answered with code's wording, in their language. Returns null when this is not that answer.
    */
   async #contactAnswer(sessionId: string, inbound: RecordedEvent, channel: Channel, writes: Writer, started: number): Promise<TurnResult | null> {
     const ctx = await this.#record.context(sessionId);
@@ -1513,8 +1636,8 @@ export class NegotiationEngine {
     const agent: Actor = { kind: AGENT, partyId: state.view.principalId };
     const text = (inbound.payload as PayloadOf<"message">).text;
     const digits = /(\+?\d[\d\s-]{8,}\d)/.exec(text)?.[1]?.replace(/\D/g, "") ?? null;
-    const no = /\b(no|nope|nah|not really|don'?t|do not|no thanks|nahi|nahin|illa|beda)\b/i.test(text);
-    const yes = /\b(yes|yeah|yep|sure|ok(ay)?|fine|please|go ahead|of course|haan|han|ji|sari|houdu)\b/i.test(text);
+    const no = /\b(no|nope|nah|not really|don'?t|do not|no thanks|nahi|nahin|illa|beda|venda|vaddu)\b|नहीं|नही|नको|না|இல்ல|வேண்டாம்|வேணாம்|ಇಲ್ಲ|ಬೇಡ|లేదు|వద్దు|വേണ്ട|ഇല്ല/iu.test(text);
+    const yes = /\b(yes|yeah|yep|sure|ok(ay)?|fine|please|go ahead|of course|haan|han|ji|sari|houdu)\b|हाँ|हां|जी|ठीक|ज़रूर|जरूर|रख ल|होय|हो|হ্যাঁ|ঠিক|ஆமா|சரி|ಹೌದು|ಸರಿ|ಆಯ್ತು|అవును|సరే|അതെ|ശരി/iu.test(text);
     const callerNumber = this.#contactFor?.(sessionId)?.replace(/\D/g, "") ?? null;
     let keep: boolean | null = null;
     let number: string | null = null;
@@ -1539,10 +1662,19 @@ export class NegotiationEngine {
     if (keep !== null) {
       await writes.put({ id: newEventId(), type: "follow_up_noted", channel: null, payload: { sourceMessageId: inbound.id, keepContact: keep, ...(number ? { phone: number } : {}) } }, agent);
     }
-    const plan = basePlan("closed", { kind: "answer", reason: keep === null ? "Asked for the number to keep." : keep ? "They agreed to be contacted if the deal falls through." : "They declined to be contacted later." }, null);
+    const plan = basePlan("closed", { kind: "answer", reason: keep === null ? ASKED_FOR_NUMBER : keep ? "They agreed to be contacted if the deal falls through." : "They declined to be contacted later." }, null);
+    await writes.put({ id: newEventId(), type: "decision", channel: null, payload: this.#decisionPayload(plan, state, [inbound.id]) }, agent);
+    reply = await this.#fixedLine(writes, state, plan, reply, channel, agent);
     await this.#recordGate(writes, plan, { decision: "allow", reasons: [], mandateRevision: state.mandateRevision, termsHash: null, breachedRuleIds: [] }, "send", null, agent);
     const sent = await writes.put({ id: newEventId(), type: "message", channel, payload: { direction: "outbound", speakerPartyId: state.view.principalId, text: reply, utteranceId: null, offerIds: [] } }, agent);
     return { ok: true, reply: { messageId: sent.id, text: reply, offerIds: [], channel }, events: writes.created, state: projectState(await this.#record.context(sessionId)), timings: { interpretMs: 0, composeMs: 0, totalMs: Math.round(performance.now() - started) } };
+  }
+
+  /** One of code's own lines, said in their language: checked like any reply, and as written when it can't be. */
+  async #fixedLine(writes: Writer, state: NegotiationState, plan: Plan, text: string, channel: Channel, agent: Actor): Promise<string> {
+    const conversation = await this.#conversation(state.sessionId, null);
+    if (/^english/i.test(theirLanguage(conversation, null) ?? "english")) return text;
+    return (await this.#reword(writes, this.#drafting(state, plan, conversation, null, channel), text, agent))?.text ?? text;
   }
 
   /** The principal pauses or resumes. While paused, no negotiation content reaches the counterparty. */
@@ -1609,23 +1741,33 @@ export class NegotiationEngine {
   /**
    * Kritva's opening line when a conversation starts (for example a voice call): it introduces
    * itself once as the principal's assistant and invites the counterparty to speak.
-   * If Kritva has already spoken in this session, nothing is sent.
+   * If Kritva has already spoken in this session, nothing is sent, unless Kritva is the one ringing: then
+   * the greeting may be written while it rings (asking again returns it while nobody has been told it), and
+   * a later call in the same negotiation opens as a call-back.
    */
   greet(input: { sessionId: string; channel: Channel; /** Kritva placed the call (it rang them). */ outbound?: boolean }): Promise<{ ok: true; reply: TurnResult["reply"] } | TurnError> {
     return this.#serialize(input.sessionId, async () => {
       const ctx = await this.#record.context(input.sessionId);
       if (!ctx.mandate) return { ok: false, code: "session_not_found", message: "The session does not exist." };
       const state = projectState(ctx);
-      if (outboundCount(ctx) > 0) return { ok: true, reply: null };
+      const earlier = ctx.events.filter((e) => e.type === "message");
+      if (!input.outbound && earlier.some((e) => (e.payload as { direction: string }).direction === "outbound")) return { ok: true, reply: null };
       if (state.status !== "active") return { ok: false, code: "not_pending", message: "This negotiation is not active." };
       const agent: Actor = { kind: AGENT, partyId: state.view.principalId };
       const plan = basePlan("answer", { kind: "answer", reason: "Introduce Kritva at the start of the conversation." }, null);
       plan.introduce = true;
       plan.opening = true;
       plan.outbound = input.outbound === true;
+      const last = earlier.at(-1);
+      if (last && (last.payload as { direction: string }).direction === "outbound" && !ctx.events.some((e) => e.type === "delivery_reported" && (e.payload as { messageId: string }).messageId === last.id)) {
+        const text = (last.payload as { text: string }).text;
+        if (NAMES_KRITVA.test(text) && !(last.payload as { offerIds: string[] }).offerIds.length) return { ok: true, reply: { messageId: last.id, text, offerIds: [], channel: input.channel } };
+      }
+      const conversation = await this.#conversation(input.sessionId, "");
+      plan.calledBefore = conversation.length > 0;
       const writes = new Writer(this.#record, input.sessionId);
       try {
-        const text = (await this.#speak(writes, this.#drafting(state, plan, [], null, input.channel), agent, plan.outbound ? "You called them and they just answered. Nobody has spoken yet." : "A conversation is starting. Nobody has spoken yet."))?.text ?? null;
+        const text = (await this.#speak(writes, this.#drafting(state, plan, conversation, null, input.channel), agent, plan.outbound ? "You called them and they just answered. Nobody has spoken yet." : "A conversation is starting. Nobody has spoken yet."))?.text ?? null;
         if (text === null) return { ok: false, code: "invalid_event", message: "The greeting did not pass the outgoing check." };
         const current = projectState(await this.#record.context(input.sessionId));
         if (current.status !== "active" || current.mandateRevision !== state.mandateRevision) return { ok: false, code: "not_pending", message: "The negotiation changed before the greeting was ready." };
@@ -1658,13 +1800,10 @@ export class NegotiationEngine {
   }
 
   async #conversation(sessionId: string, excludeId: string | null): Promise<Conversation> {
-    const events = await this.#record.read(sessionId, { viewer: "counterparty" });
-    return events
-      .filter((e) => e.type === "message" && e.id !== excludeId)
-      .map((e) => {
-        const p = e.payload as { direction: string; text: string };
-        return { speaker: p.direction === "inbound" ? ("counterparty" as const) : ("agent" as const), text: p.text };
-      });
+    const events = await this.#record.read(sessionId, { viewer: "operator" });
+    return heardMessages(events)
+      .filter((m) => m.id !== excludeId)
+      .map((m) => ({ speaker: m.direction === "inbound" ? ("counterparty" as const) : ("agent" as const), text: m.text }));
   }
 }
 
@@ -1683,6 +1822,8 @@ interface Drafting {
   previousReply: string | null;
   brief: Record<string, unknown>;
   attempts: number;
+  /** Told of a draft as it goes to the reviewer (see handleCounterpartyMessage). */
+  onDraft?: ((text: string) => void) | undefined;
 }
 
 /** A move code has decided and recorded, waiting for its wording. */
@@ -1715,6 +1856,74 @@ function selectQuestion(fresh: Array<NonNullable<Plan["ask"]>>, plan: Plan): Pla
   if (plan.strategyQuestion || plan.declined.length > 0) return null;
   if (plan.notice || plan.clarify.length > 0 || plan.unresolved.length > 0 || plan.questions.length > 0 || plan.refuseDisclosure || plan.openForDiscussion || plan.listingAvailable !== undefined) return null;
   return fresh[0] ?? null;
+}
+
+/** What else they asked for, to put to the principal with the terms. */
+function openRequestsOf(state: NegotiationState, plan: Plan): { openRequests?: string[] } {
+  const open = [...new Set([...state.openRequests, ...state.offerConditions, ...(plan.openRequests ?? [])])].filter((name, i, all) => !coveredBy(name, state.alsoAgreed) && !coveredBy(name, all.slice(0, i))).map((name) => name.slice(0, 500)).slice(0, 20);
+  return open.length > 0 ? { openRequests: open } : {};
+}
+
+/** Whether naming our own figure turned it down ("not <figure>", "<figure> is too low") rather than taking it. */
+function refusesFigure(text: string, figure: number, interp: Interpretation): boolean {
+  if (interp.priceConcern === "objection" && !interp.acceptsStatedTerms) return true;
+  // "<figure> is a bit high" turns it down as surely as "no" does, unless they take it all the same.
+  const dear = /(?:थोड़ा|थोड़ी|काफ़ी|काफी|बहुत|अभी भी|ज़रा)\s+(?:\S+\s+)?(?:ऊपर|ज़्यादा|ज्यादा|कम|नीचे|महंगा)|\b(?:a bit|a little|still|quite|pretty|rather|slightly|thoda|kaafi|bahut)\s+(?:too\s+|on the\s+)?(?:high|higher|low|lower|much|steep|expensive|zyada|jyada|upar|kam)\b|அதிகம்|குறைவு/iu;
+  if (!interp.acceptsStatedTerms && text.split(/(?:[.!?।;]|,(?!\d)|\bbut\b|लेकिन|मगर|ஆனா)/iu).some((clause) => findAmounts(clause).includes(figure) && dear.test(clause) && !/\b(?:than)\b|से (?:कम|नीचे|ऊपर|ज़्यादा|ज्यादा)/iu.test(clause))) return true;
+  return text.split(/(?:[.!?।;]|,(?!\d)|\bbut\b|लेकिन|मगर|ஆனா)/iu).some((clause) => findAmounts(clause).includes(figure)
+    && /\b(?:not|no|can'?t|cannot|won'?t|don'?t|nahi|nahin|too (?:low|high|little|much))\b|नहीं|नही|मुश्किल|முடியாது|இல்லை|కుదరదు|ಆಗಲ್ಲ/iu.test(clause.replace(/[’‘]/g, "'"))
+    && !/\b(?:no (?:problem|issue|worries)|why not|(?:less|lower|below|under|more|higher|above) than|not (?:below|under|above|over))\b|(?:दिक्कत|प्रॉब्लम|problem) नहीं|से (?:कम|नीचे|ऊपर|ज़्यादा|ज्यादा)/iu.test(clause));
+}
+
+/** Words that take the deal itself, not just whatever was last said. */
+const TAKES_IT = /\b(?:take it|deal|done|agreed|accept|go ahead|works for me|le (?:loonga|lunga|loongi|lungi)|pakka|manzoor)\b|ले (?:लूँगा|लूंगा|लूँगी|लूंगी|लेंगे)|मंज़ूर|मंजूर|पक्का|पक्की|डन|எடுத்துக்க|తీసుకుంటా|ತಗೊಳ್ತೀನಿ/iu;
+
+/**
+ * Whether the first sentence is nothing but a yes, said with more than one word of agreement ("Yes, that's
+ * fine.", "हाँ, ठीक है।"). A single "okay" or "हाँ" before a question is how people answer the phone.
+ */
+function opensWithYes(text: string): boolean {
+  const first = /^([^.!?।;]+)[.!।;]/u.exec(text.trim())?.[1]?.replace(/[’‘]/g, "'");
+  if (!first) return false;
+  const yes = /^[\s,]*(?:yes|yeah|yep|okay|ok|sure|absolutely|definitely|(?:it's |that's |it is |that is |that |this )?(?:still )?(?:fine|good|great|perfect|okay|ok|works)(?: (?:for|with|by) me)?|sounds good|all good|agreed|confirmed|done|haa?n|ji|bilkul|theek hai|thik hai|sahi hai|हाँ|हां|जी|बिल्कुल|बिलकुल|(?:अभी भी )?(?:ठीक|सही) है|मंज़ूर है|मंजूर है|पक्का|चलेगा|ஆமாம்|ஆமா|ஆம்|சரி|ஓகே|అవును|సరే|ಹೌದು|ಸರಿ|അതെ|ശരി|হ্যাঁ|ঠিক আছে|हो|चालेल|ठीक आहे)(?![\p{L}\p{M}\p{N}'])/iu;
+  let rest = first;
+  let said = 0;
+  for (let m = yes.exec(rest); m; m = yes.exec(rest)) {
+    rest = rest.slice(m[0].length);
+    said += 1;
+  }
+  return said >= 2 && /^[\s,]*$/.test(rest);
+}
+
+/** A clock time in the reply that nobody has mentioned: Kritva never sets one itself. */
+function inventedTime(draft: string, heard: string[]): string | null {
+  const times = (text: string) => [...text.matchAll(/(\d{1,2})(?::(\d{2}))?\s*(?:a\.?m\b|p\.?m\b|o'clock|बजे|மணி|గంట|ಗಂಟೆ)/giu)];
+  const known = new Set(heard.flatMap((text) => [...text.matchAll(/\d{1,2}(?=\D|$)/g)].map((m) => Number(m[0]))));
+  return times(draft).find((m) => !known.has(Number(m[1])))?.[0] ?? null;
+}
+
+/** Whether a sentence of four words or more in the reply is one they just said. */
+function echoes(draft: string, theirs: string): boolean {
+  const sentences = (text: string) => text.split(/(?<=[.!?।])\s+/).map((s) => normalizeForQuoteMatch(s).replace(/[.!?।,]+$/u, "").trim()).filter((s) => s.split(/\s+/).length >= 4);
+  const said = new Set(sentences(theirs));
+  return sentences(draft).some((s) => said.has(s));
+}
+
+/** "Is this right for you?" after the complete terms, in the languages a call can be in. */
+const IS_THIS_RIGHT: Record<string, string | undefined> = {
+  Hindi: "क्या ये आपके लिए सही है?",
+  Marathi: "हे तुम्हाला ठीक आहे का?",
+  Bengali: "এটা কি আপনার জন্য ঠিক আছে?",
+  Tamil: "இது உங்களுக்கு சரியா?",
+  Telugu: "ఇది మీకు సరేనా?",
+  Kannada: "ಇದು ನಿಮಗೆ ಸರಿನಾ?",
+  Malayalam: "ഇത് നിങ്ങൾക്ക് ശരിയാണോ?",
+};
+
+/** Around the exact terms, the only figures a reply may say are ones already in those terms or in what the deal is about. */
+function onlyKnownFigures(around: string, terms: OfferTerm[], subject: string | null | undefined): boolean {
+  const known = new Set([...terms.flatMap((t) => ("amount" in t.value ? [t.value.amount as number] : [])), ...findAmounts(subject ?? ""), ...(subject?.match(/\d+/g) ?? []).map(Number)]);
+  return findAmounts(around).every((amount) => known.has(amount));
 }
 
 /** Reviewer findings about conversation quality, not limits: asked about once, never a reason for the fallback. */
@@ -1756,10 +1965,14 @@ function fulfillmentFact(state: NegotiationState, publicTerms: OfferTerm[], term
   return `The ${role} handles: ${terms.counterpartyActions.join(", ")}${location ? `, at ${formatValue(location, locale)}` : ""}. The represented side does not ${terms.principalActions[0] ?? "perform it"}.`;
 }
 
-/** Kritva has already introduced itself in this session. */
+/** Kritva has already introduced itself in this session, and they heard it. */
 function alreadyIntroduced(ctx: { events: RecordedEvent[] }): boolean {
-  return ctx.events.some((e) => e.type === "message" && (e.payload as { direction: string; text: string }).direction === "outbound" && /\bKritva\b/.test((e.payload as { text: string }).text));
+  return heardMessages(ctx.events).some((m) => m.direction === "outbound" && NAMES_KRITVA.test(m.text));
 }
+
+/** Its name, in Latin letters or as Devanagari writes it. */
+const NAMES_KRITVA = /kritva|कृत्?वा|क्रि?त्?वा/iu;
+const NOT_LATIN = /[^\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}]/u;
 
 /** A sentence of four words or more that Kritva already said in this conversation, if the draft repeats one. */
 function repeatedSentence(draft: string, conversation: Conversation): string | null {

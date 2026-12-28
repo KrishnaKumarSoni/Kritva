@@ -20,7 +20,7 @@ import type { Plan } from "./policy.ts";
 
 export interface ReplyViolation {
   /** "style" is a conversation-quality note from the draft review, never a limit. */
-  rule: "private_amount" | "unplanned_amount" | "crosses_limit" | "missing_offer" | "missing_condition" | "false_commitment" | "private_text" | "internal_term" | "action_mismatch" | "invented_competition" | "wrong_script" | "style";
+  rule: "private_amount" | "unplanned_amount" | "crosses_limit" | "missing_offer" | "missing_condition" | "false_commitment" | "private_text" | "internal_term" | "action_mismatch" | "invented_competition" | "wrong_script" | "invented_time" | "style";
   detail: string;
 }
 
@@ -44,29 +44,26 @@ const APPROVAL_CLAIM = /\b(has|have) approved\b|\bapproved (it|this|your offer|t
  * Indic scripts have no \b word boundary in JavaScript, so these are plain sequences.
  */
 const DECLINE_CUE_INDIC = /నాకు కుదరదు|కుదరదు|కాదు|లేదు|వీలు కాదు|సాధ్యం కాదు|ಆಗಲ್ಲ|ಆಗುವುದಿಲ್ಲ|ಇಲ್ಲ|ಸಾಧ್ಯವಿಲ್ಲ|പറ്റില്ല|ഇല്ല|സാധ്യമല്ല|না(?=[\s.,!?।]|$)|পারব না|সম্ভব নয়|नाही|जमणार नाही|नहीं|मुमकिन नहीं|संभव नहीं|मुश्किल|कम है|முடியாது|இயலாது|இல்லை|சாத்தியமில்லை|கஷ்டம்|குறைவு/u;
-const AGREEMENT_CLAIM_INDIC = /डील (पक्की|हो गई|डन)|सौदा (पक्का|तय|हो गया)|बात पक्की|मंज़ूर है|मंजूर है|आपका हुआ|बिक गया|ஒப்பந்தம் (உறுதி|முடிந்தது|ஆனது)|டீல் (ஓகே|முடிந்தது|உறுதி)|உங்களுடையது/u;
+/** "It is firm only once they confirm" says that nothing is agreed yet. */
+const FIRM_ONLY_LATER = /(?:तभी|तब ही|उसके बाद ही|के बाद ही)[^।.!?]*?(?:पक्की|पक्का|तय)\s+(?:होगी|होगा|मानेंगे|मानी जाएगी)/gu;
+const AGREEMENT_CLAIM_INDIC = /डील (पक्की|हो गई|डन)|सौदा (पक्का|तय|हो गया)|बात पक्की|(?:मंज़ूर|मंजूर) है(?![^।.!?]*\?)|आपका हुआ|बिक गया|ஒப்பந்தம் (உறுதி|முடிந்தது|ஆனது)|டீல் (ஓகே|முடிந்தது|உறுதி)|உங்களுடையது/u;
 const APPROVAL_CLAIM_INDIC = /(मंज़ूरी|मंजूरी|अप्रूवल) (दे दी|मिल गई|मिल गयी)|अप्रूव कर (दिया|दी)|ஒப்புதல் (கொடுத்தார்|கிடைத்தது|தந்தார்)|அப்ரூவ் (பண்ணிட்டார்|செய்தார்)/u;
 /** "<amount> चलेगा" / "<amount> ஓகே": agreeing to a figure, unless it is asked as a question. */
 const WORKS_CLAIM_INDIC = /\d[\d,]*\s*(?:में\s*)?(?:चलेगा|ठीक है|डन|डील पक्की|ஓகே|சரி|டீல்)(?![^।.!?]*\?)/u;
 const QUOTE_CUE_INDIC = /మీ|మీరు|ನಿಮ್ಮ|ನೀವು|നിങ്ങളുടെ|നിങ്ങൾ|আপনার|আপনি|तुमचा|तुमची|आप|तुम|உங்கள்|நீங்கள்|உங்க|நீங்க/u;
-const ACKNOWLEDGED_INDIC = /ధన్యవాదాలు|థ్యాంక్స్|ధన్యవాదాలు|ಧನ್ಯವಾದ|ಥ್ಯಾಂಕ್ಸ್|നന്ദി|ধন্যবাদ|থ্যাঙ্কস|धन्यवाद|शुक्रिया|थैंक|बताया|कहा|बजट|நன்றி|சொன்ன|பட்ஜெட்/u;
 const OFFERING_INDIC = /ఇవ్వగలను|ఇస్తాను|ಕೊಡಬಹುದು|ಕೊಡುತ್ತೇನೆ|തരാം|തരാൻ പറ്റും|দিতে পারি|দেব|देऊ शकते|देऊ शकतो|कर सकता|कर सकती|कर सकते|दे सकता|दे सकती|दे सकते|चलेगा|ठीक रहेगा|डील|தர முடியும்|கொடுக்க முடியும்|பண்ணலாம்|செய்யலாம்|டீல்/u;
 /** Hindi typed in Latin letters ("nahi kar sakti", "aapka offer", "chalega"). */
 const DECLINE_CUE_TYPED = /\b(?:nahi|nahin|nhi|mushkil|possible nahi|nahi ho payega|nahi hoga)\b/i;
 const QUOTE_CUE_TYPED = /\b(?:aap|aapka|aapki|aapke|tum|tumhara|tumhari)\b/i;
-const ACKNOWLEDGED_TYPED = /\b(?:shukriya|dhanyavaad|bataya|bola|budget)\b/i;
 const OFFERING_TYPED = /\b(?:kar sakti|kar sakta|kar sakte|de sakti|de sakta|de sakte|chalega|theek rahega|deal)\b/i;
 const declines = (s: string) => DECLINE_CUE.test(s) || DECLINE_CUE_INDIC.test(s) || DECLINE_CUE_TYPED.test(s);
 const quotes = (s: string) => QUOTE_CUE.test(s) || QUOTE_CUE_INDIC.test(s) || QUOTE_CUE_TYPED.test(s);
-const acknowledges = (s: string) => ACKNOWLEDGED.test(s) || ACKNOWLEDGED_INDIC.test(s) || ACKNOWLEDGED_TYPED.test(s);
 const offers = (s: string) => OFFERING.test(s) || OFFERING_INDIC.test(s) || OFFERING_TYPED.test(s);
 
 const INTERNAL_TERM = /\b(mandate|governance|zopa|batna|parameter|principal|negotiation core|the core|strategy engine|guidance file|policy engine|score)\b/i;
 /** snake_case identifiers (prompt or record field names) never belong in a reply. */
 const FIELD_NAME = /\b[a-z]+_[a-z_]+\b/;
 const QUOTE_CUE = /\?\s*$|\b(you|your|you're|you've)\b/i;
-/** Their own figure acknowledged as theirs ("Thanks for the X offer", "X is noted"), not put forward as ours. */
-const ACKNOWLEDGED = /\b(thanks|thank you|noted|offer of|the [^.!?]{0,12}offer|mentioned|said|budget)\b/i;
 const OFFERING = /\b(i|we)(?:'ll| will| can| could)? (?:do|offer|accept|take|agree to|go (?:to|down to)|come down to)\b|\bhow about\b|\bworks\b|\bdeal\b/i;
 
 /** Words that claim another offer or other interest. The counterparty's role (from the mandate) is added per check. */
@@ -111,6 +108,12 @@ export function checkReply(reply: string, ctx: CheckContext): ReplyViolation[] {
   const citedAmounts = (plan.publicTermAnswers ?? []).flatMap((t) => ("amount" in t.value ? [t.value.amount] : []));
   if (plan.competingAmount !== undefined) citedAmounts.push(plan.competingAmount);
   const stated = ctx.statedAmounts ?? [];
+  // A share of a price they have heard ("half of it up front") is arithmetic on public figures, not a new one.
+  const shares = [...view.defaultPackage, ...(plan.offer?.terms ?? [])].flatMap(({ value }) => (value.type !== "quantity" ? [] : /^(?:%|per ?cent|percent(?:age)?)$/i.test(value.unit ?? "") ? [value.amount / 100] : value.amount > 0 && value.amount < 1 ? [value.amount] : []));
+  const heard = [...offered, ...publicAmounts, ...stated, ...ctx.counterpartyAmounts, ...(plan.referenceAmount === undefined ? [] : [plan.referenceAmount])];
+  citedAmounts.push(...shares.flatMap((share) => heard.flatMap((base) => [Math.round(base * share), Math.round(base * (1 - share))])));
+  // A figure in a public fact ("bought new for ...") or in what the deal is about (a year, a model) is theirs to hear.
+  citedAmounts.push(...[...view.publicFacts, view.subject ?? ""].flatMap(findAmounts).filter((amount) => !view.privateAmounts.includes(amount)));
   const allowed = new Set([...offered, ...publicAmounts, ...citedAmounts, ...ctx.counterpartyAmounts, ...stated, plan.referenceAmount]);
   violations.push(...competitionViolations(text, sentences, view, plan));
 
@@ -120,15 +123,16 @@ export function checkReply(reply: string, ctx: CheckContext): ReplyViolation[] {
       // Repeating the counterparty's own number reveals nothing; any other private value does.
       if (view.privateAmounts.includes(amount) && !offered.includes(amount) && !ctx.counterpartyAmounts.includes(amount) && !citedAmounts.includes(amount) && !stated.includes(amount) && amount !== plan.referenceAmount) {
         violations.push({ rule: "private_amount", detail: "Mentions a private value that is not being offered." });
-      } else if (!allowed.has(amount)) {
+      } else if (!allowed.has(amount) || (plan.lead === "their_price" && amount === n?.opening && !ctx.counterpartyAmounts.includes(amount))) {
+        // Asking for their price with a figure in the question would put our own offer in their mouth.
         violations.push({ rule: "unplanned_amount", detail: "Mentions an amount that is not part of the planned move." });
       }
       const crosses = n ? (n.direction === "up" ? amount < n.limit : amount > n.limit) : false;
-      // Quoting the counterparty's own figure back (in a question, with "your", or acknowledged as theirs) is not offering it.
+      // Naming the counterparty's own figure, however it is put, is not offering it; only offering words are.
       const theirs = ctx.counterpartyAmounts.includes(amount) || plan.statedBudget === amount || plan.enquiredAmount === amount;
       const clause = sentence.split(/;\s*|,\s+|\s+but\s+|\s+(?:लेकिन|मगर|ஆனால்|ஆனா|lekin|par|magar)\s+/iu).find((part) => findAmounts(part).includes(amount)) ?? sentence;
       // Putting their figure forward as ours ("I can do X if you collect it") is never quoting them.
-      const quotingThem = theirs && !offers(clause) && (quotes(sentence) || acknowledges(clause));
+      const quotingThem = theirs && !offers(clause);
       if (crosses && !offered.includes(amount) && !citedAmounts.includes(amount) && !declines(sentence) && !quotingThem) {
         violations.push({ rule: "crosses_limit", detail: "States an amount beyond the limit without declining it." });
       }
@@ -136,8 +140,10 @@ export function checkReply(reply: string, ctx: CheckContext): ReplyViolation[] {
   }
 
   const mentioned = new Set(sentences.flatMap(findAmounts));
+  // Said once with its currency, a small figure comes back bare ("it's still 30"): that states it too.
+  const bare = new Set((text.match(/\d[\d,]*(?:\.\d+)?/g) ?? []).map((token) => Number(token.replace(/,/g, ""))));
   for (const amount of offered) {
-    if (!mentioned.has(amount)) violations.push({ rule: "missing_offer", detail: "Does not state the amount being offered." });
+    if (!mentioned.has(amount) && !bare.has(amount)) violations.push({ rule: "missing_offer", detail: "Does not state the amount being offered." });
   }
 
   // A concession must never travel without the condition it depends on.
@@ -153,7 +159,7 @@ export function checkReply(reply: string, ctx: CheckContext): ReplyViolation[] {
 
   // Whether to restate the current price or their budget is a matter of conversation, left to the guide.
 
-  if (plan.move !== "confirm_agreement" && !(plan.move === "closed" && plan.notice === null) && (AGREEMENT_CLAIM.test(text) || WORKS_CLAIM.test(text) || AGREEMENT_CLAIM_INDIC.test(text) || WORKS_CLAIM_INDIC.test(text))) {
+  if (plan.move !== "confirm_agreement" && !(plan.move === "closed" && plan.notice === null) && !plan.end?.elsewhere && (AGREEMENT_CLAIM.test(text) || WORKS_CLAIM.test(text) || AGREEMENT_CLAIM_INDIC.test(text.replace(FIRM_ONLY_LATER, "")) || WORKS_CLAIM_INDIC.test(text))) {
     violations.push({ rule: "false_commitment", detail: "Claims an agreement that is not recorded." });
   }
   if (!plan.approvalGranted && (APPROVAL_CLAIM.test(text) || APPROVAL_CLAIM_INDIC.test(text))) violations.push({ rule: "false_commitment", detail: "Claims an approval that is not recorded." });
@@ -201,34 +207,106 @@ const UNITS: Record<string, number> = {
 };
 const SCALES: Record<string, number> = { hundred: 100, thousand: 1_000, k: 1_000, lakh: 100_000, lakhs: 100_000, lac: 100_000, million: 1_000_000, crore: 10_000_000 };
 
-/**
- * Finds amounts written as digits ("19,000", "19000", "19k", "$19,500", "1.5 lakh") or
- * as words ("nineteen thousand five hundred"). Small bare numbers are ignored, so
- * "two concepts" or "1 year" are not read as money.
- */
-export function findAmounts(sentence: string): number[] {
-  const found: number[] = [];
-  const s = sentence.toLowerCase();
+/** The scales people say in Indian languages, and Hindi typed in Latin letters. Longest first, so "हज़ार" is read whole. */
+const SPOKEN_SCALES: Array<[RegExp, number]> = [
+  [/^(?:हज़ार|हजार|हज़ार|ஆயிரம்|ஆயிரத்து|వేలు|వేల|వెయ్యి|ಸಾವಿರ|ആയിരം|হাজার|hazaar|hazar|hajaar|hajar)/iu, 1_000],
+  [/^(?:लाख|லட்சம்|லட்ச|లక్షలు|లక్షల|లక్ష|ಲಕ್ಷ|ലക്ഷം|লাখ|লক্ষ)/iu, 100_000],
+  [/^(?:करोड़|करोड़|கோடி|కోట్లు|కోటి|ಕೋಟಿ|കോടി|কোটি|karod)/iu, 10_000_000],
+];
+const LATIN_SCALE = /^(?:k|thousand|lakhs?|lac|million|crore)(?![\p{L}\p{M}\p{N}])/iu;
+/** Hindi number words, for a figure said without digits. */
+const HINDI_NUMBERS: Record<string, number> = {
+  एक: 1, दो: 2, तीन: 3, चार: 4, पाँच: 5, पांच: 5, छह: 6, छः: 6, सात: 7, आठ: 8, नौ: 9, दस: 10,
+  ग्यारह: 11, बारह: 12, तेरह: 13, चौदह: 14, पंद्रह: 15, पन्द्रह: 15, सोलह: 16, सत्रह: 17, अठारह: 18, उन्नीस: 19, बीस: 20,
+  पच्चीस: 25, तीस: 30, पैंतीस: 35, चालीस: 40, पैंतालीस: 45, पचास: 50, साठ: 60, सत्तर: 70, अस्सी: 80, नब्बे: 90,
+};
+/** Halves and quarters: a value on its own ("डेढ़" = 1.5), or added to the number after it ("साढ़े 15" = 15.5). */
+const HINDI_FRACTIONS: Array<[RegExp, number]> = [[/^(?:डेढ़|डेढ़|dedh|dhed)$/iu, 1.5], [/^(?:ढाई|dhai)$/iu, 2.5], [/^(?:सवा|sawa)$/iu, 1.25]];
+const HINDI_ADDED: Array<[RegExp, number]> = [[/^(?:साढ़े|साढ़े|sadhe|saadhe)$/iu, 0.5], [/^(?:सवा|sawa)$/iu, 0.25], [/^(?:पौने|paune)$/iu, -0.25]];
 
-  const digitPattern = /(?<![\w.])(\d{1,3}(?:[,\s]\d{2,3})+|\d+(?:\.\d+)?)\s*(k|thousand|lakhs?|lac|million|crore)?(?![\w])/g;
-  for (const match of s.matchAll(digitPattern)) {
-    const raw = match[1]!.replace(/[,\s]/g, "");
-    let value = Number(raw);
-    const scale = match[2];
-    if (scale) value *= SCALES[scale] ?? 1;
+/** What makes the number before it a distance, size, weight or the like, never money. */
+const UNIT_AFTER = /^[\s-]*(?:(?:km|kms|kmpl|kilomet\w*|kilometre\w*|miles?|mi|cc|kg|kgs|kilos?|grams?|gm|litres?|liters?|ltr|sq\.?\s?(?:ft|feet|m|yards?)|sqft|square\s\w+|ft|feet|inch(?:es)?|cm|mm|mah|gb|tb|mb|watts?|kw|kwh|hp|rpm|bhp|units|pieces|pcs)(?![\p{L}\p{N}])|किलोमीटर|किमी|कि\.?\s?मी|मील|सीसी|किलो|लीटर|वर्ग|स्क्वायर|फुट|फीट|(?:तक\s)?चल[ीाे](?![\p{L}\p{M}])|கிலோமீட்டர்|கி\.?மீ|கிமீ|కిలోమీటర్|కి\.?మీ|కిమీ|ಕಿಲೋಮೀಟರ್|ಕಿ\.?ಮೀ|ಕಿಮೀ|കിലോമീറ്റർ|കിമീ|কিলোমিটার|কিমি|(?:driven|run)(?![\p{L}]))/iu;
+/** A bare four-digit number that dates something: a model year, or when it was bought. */
+const YEAR_AFTER = /^\s*(?:का|की|के|में|से|wala|wali|ka|ki|mein|से)?\s*(?:model|मॉडल|मॉडेल|edition|batch|version|registration|registered|manufactur\w*|मॉडल|खरीद|ख़रीद|मे?ं? ?ली|में ली|மாடல்|మోడల్|ಮಾಡೆಲ್|മോഡൽ)/iu;
+const YEAR_BEFORE = /(?:\b(?:in|since|from|year|model|of|january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec)|साल|सन|मॉडल|जनवरी|फरवरी|मार्च|अप्रैल|मई|जून|जुलाई|अगस्त|सितंबर|अक्टूबर|नवंबर|दिसंबर)\s*$/iu;
+/** A currency sign or code right before a number. Only real codes: a model name ("RTR 160") is not one. */
+const CURRENCY_CODES = Intl.supportedValuesOf("currency").join("|");
+const CURRENCY_BEFORE = new RegExp(`(?:\\p{Sc}|(?<![\\p{L}\\p{N}])(?:${CURRENCY_CODES}|Rs\\.?))\\s*$`, "u");
+
+/** A currency said after the number ("22 dollars a seat"): it makes even a small number money. */
+const CURRENCY_AFTER = /^\s*(?:\p{Sc}|(?:rup(?:ee|ay|iy)\w*|dollars?|euros?|dirhams?|rs)(?![\p{L}\p{N}])|रुप|रूप|रु(?![\p{L}\p{M}])|ரூபா|రూపా|ರೂಪಾ|രൂപ|টাকা)/iu;
+
+/** Digits of any Indian script as 0-9, so every script reads alike. */
+function plainDigits(text: string): string {
+  return text.replace(/\p{Nd}/gu, (d) => {
+    const code = d.codePointAt(0)!;
+    return code < 128 ? d : String((code - 0x966) % 0x80 >= 0 && code >= 0x966 ? (code - 0x966) % 0x80 : d);
+  });
+}
+
+function scaleAt(rest: string): { factor: number; length: number } | null {
+  const gap = /^\s*/.exec(rest)![0].length;
+  const word = rest.slice(gap);
+  const latin = LATIN_SCALE.exec(word)?.[0];
+  if (latin) return { factor: SCALES[latin.toLowerCase()] ?? 1, length: gap + latin.length };
+  for (const [pattern, factor] of SPOKEN_SCALES) {
+    const said = pattern.exec(word)?.[0];
+    if (said) return { factor, length: gap + said.length };
+  }
+  return null;
+}
+
+/**
+ * Finds amounts of money written as digits ("19,000", "19k", "1.5 lakh", "15 हज़ार") or said as words
+ * ("nineteen thousand five hundred", "डेढ़ लाख"). Small bare numbers are ignored, so "two concepts" is not
+ * read as money, and so is a number with a unit ("8,000 km") or one that dates something ("2021 model").
+ */
+export function findAmounts(original: string): number[] {
+  const found: number[] = [];
+  const sentence = plainDigits(original);
+
+  const digitPattern = /(?<![\w.])(\d{1,3}(?:[,\s]\d{2,3})+|\d+(?:\.\d+)?)/g;
+  for (const match of sentence.matchAll(digitPattern)) {
+    const at = match.index ?? 0;
+    const rest = sentence.slice(at + match[0].length);
+    const scale = scaleAt(rest);
+    if (!scale && /^\w/.test(rest)) continue;
+    const before = sentence.slice(0, at);
+    let value = Number(match[1]!.replace(/[,\s]/g, ""));
     if (!Number.isFinite(value)) continue;
+    const lead = before.trimEnd().split(/\s+/).at(-1) ?? "";
+    if (scale) value = (value + (HINDI_ADDED.find(([word]) => word.test(lead))?.[1] ?? 0)) * scale.factor;
     // A currency symbol or code just before the number marks it as money even when small.
-    const hasCurrencyNearby = /(\p{Sc}|\b[A-Z]{3}|\bRs\.?)\s*$/u.test(sentence.slice(0, match.index ?? 0).slice(-5));
+    const after = rest.slice(scale?.length ?? 0);
+    const hasCurrencyNearby = CURRENCY_BEFORE.test(before.slice(-5)) || CURRENCY_AFTER.test(after);
+    if (!hasCurrencyNearby) {
+      if (UNIT_AFTER.test(after)) continue;
+      const bareYear = !scale && /^(?:19[5-9]\d|20[0-4]\d)$/.test(match[1]!);
+      if (bareYear && (YEAR_AFTER.test(after) || YEAR_BEFORE.test(before))) continue;
+    }
     if (value >= 1000 || scale || hasCurrencyNearby) found.push(value);
   }
 
-  const words = s.replace(/[^a-z\s-]/g, " ").split(/[\s-]+/).filter(Boolean);
+  // Figures said in Hindi words, with a scale after them.
+  const spoken = [...sentence.matchAll(/[\p{L}\p{M}]+/gu)];
+  spoken.forEach((word, i) => {
+    const said = word[0].normalize("NFC");
+    const own = HINDI_NUMBERS[said] ?? HINDI_FRACTIONS.find(([pattern]) => pattern.test(said))?.[1];
+    if (own === undefined) return;
+    const scale = scaleAt(sentence.slice(word.index + word[0].length));
+    if (!scale || !/^\s/.test(sentence.slice(word.index + word[0].length))) return;
+    if (UNIT_AFTER.test(sentence.slice(word.index + word[0].length + scale.length))) return;
+    const added = HINDI_NUMBERS[said] !== undefined ? HINDI_ADDED.find(([pattern]) => pattern.test(spoken[i - 1]?.[0] ?? ""))?.[1] ?? 0 : 0;
+    found.push(Math.round((own + added) * scale.factor));
+  });
+
+  const words = sentence.toLowerCase().replace(/[^a-z\s-]/g, " ").split(/[\s-]+/).filter(Boolean);
   let current = 0;
   let total = 0;
   let inNumber = false;
-  const flush = () => {
+  const flush = (next?: string) => {
     const value = total + current;
-    if (inNumber && value >= 1000) found.push(value);
+    if (inNumber && value >= 1000 && !(next && UNIT_AFTER.test(next))) found.push(value);
     current = 0;
     total = 0;
     inNumber = false;
@@ -247,7 +325,7 @@ export function findAmounts(sentence: string): number[] {
     } else if (w === "and" && inNumber) {
       continue;
     } else {
-      flush();
+      flush(w);
     }
   }
   flush();

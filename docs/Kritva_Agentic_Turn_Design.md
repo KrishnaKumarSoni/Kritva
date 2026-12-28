@@ -82,7 +82,7 @@ Two function tools. Each tool's description carries the rules for using it, so t
 - `parallelToolCalls: false`: one action at a time.
 - `toolUseBehavior`: a function that ends the run when `send_reply` returns `accepted` or `fallback`, with the checked text as the final output. A rejected draft runs the model again.
 - `maxTurns: 6`, a hard cap on model calls per turn.
-- Model: `KRITVA_AGENT_MODEL`, defaulting to the turn model (`gpt-5.4-mini`), with the same reasoning effort setting as the turn model. Tracing is off unless `KRITVA_AGENT_TRACING=1`, because traces would leave the record.
+- Model: `KRITVA_AGENT_MODEL`, defaulting to the turn model (`gpt-6-luna`), with the same reasoning effort setting as the turn model. Tracing is off unless `KRITVA_AGENT_TRACING=1`, because traces would leave the record.
 - An abort signal follows the request (voice barge-in).
 
 ### 3.5 Where each prompt lives

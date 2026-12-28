@@ -217,7 +217,7 @@ Browser calls and phone calls share `RealtimeCall`, so one implementation serves
 
 The user asked for Kritva to call the numbers the principal provides. The telephony session owns the dialer (Twilio's Calls API, handed to OpenAI and into the same realtime controller); this work owns when to call and what the board shows. The agreed interface (`Dialer` in apps/server/src/group-routes.ts):
 - `call({ sessionId, to, clientRequestId })`, `listForSession(sessionId)`, `hangup(callId)`; a call view with a masked number, state (dialling, ringing, answered, connected, ended) and outcome (completed, no answer, busy, failed, blocked, cancelled).
-- One call belongs to one negotiation session. "Start negotiations" calls every listed counterparty with a phone number; the others get their private link. The board shows each call's state and has a Call button per counterparty. No automatic retries in P0.
+- One call belongs to one negotiation session. "Start negotiations" calls every listed counterparty with a phone number; the others get their private link. The board shows each call's state and has a Call button per counterparty. No automatic retries of a first call. A missed or finished one can be made again from the row. A call back with the principal's decision is retried once.
 - Numbers stay only on the mandate's counterparty list (operator-only). The dialer keeps them in memory and masks them in logs; the record gets only voice_connection events.
 - An answered call goes through the phone routes' connect(), so break-in and "keep your number" work unchanged, and the engine opens with `greet({ outbound: true })`: who is calling, for whom, about what, and whether now is a good time.
 - When a deal goes elsewhere, calls to the others that are still dialling or ringing are hung up.
@@ -243,7 +243,7 @@ King-size bed · Koramangala                         [Start negotiations (2)]
 ```
 
 - A row opens that negotiation (today's chat and insights view) with a way back to the board.
-- Pending approvals appear on the board above the rows, using the approval session's card. Their card shows every term and the follow-up status. This work adds its group states: "Reserved for Ravi" (approve disabled) and "Went to Ravi" (closed). If their card has no state for terms that changed after the request, this work adds "Terms changed, approve again".
+- Pending approvals appear on the board above the rows, using the approval session's card. Their card shows every term, what the counterparty also asked for (approving says yes to that too) and the follow-up status. This work adds its group states: "Reserved for Ravi" (approve disabled) and "Went to Ravi" (closed). If their card has no state for terms that changed after the request, this work adds "Terms changed, approve again".
 - The counterparty list (add, edit, remove, copy each link) sits on the board, with the cap shown ("3 of 5").
 - The star, flags and status changes animate with the `fluid-design` skill's interruptible spring motion. The page polls like today's console (every 2.5 seconds).
 

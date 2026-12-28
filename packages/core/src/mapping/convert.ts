@@ -6,6 +6,7 @@
  * inferred permissions into questions for the principal, and surfaces unflagged value
  * conflicts. Everything else is left for the validator to judge.
  */
+import { findAmounts } from "../negotiation/reply-check.ts";
 import { SCHEMA_VERSION, type Issue, type MandateDraft, type SourceRef } from "../schema/records.ts";
 import { findConflicts, type ValidationIssue } from "../schema/validate.ts";
 import type { ExtractedQuote, ExtractedValue, Extraction } from "./extraction.ts";
@@ -47,6 +48,16 @@ export function convertExtraction(request: MappingRequest, extraction: Extractio
   /** Public only when a public source states it. Anything else stays private. */
   const disclosureOf = (quotes: ExtractedQuote[]) =>
     quotes.some((q) => sourceDisclosure.get(q.source_id) === "public") ? ("public" as const) : ("private" as const);
+  /** The principal's own public words giving this same amount: an opening is often written in both texts, and quoted from the private one. */
+  const saidInPublic = (p: Extraction["positions"][number]): SourceRef | null => {
+    if (p.party_id !== principal?.id || p.value?.type !== "money" || p.value.amount === null || p.condition_refs.length > 0) return null;
+    for (const s of request.sources) {
+      if (s.disclosure !== "public" || s.authorPartyId !== principal.id) continue;
+      const sentence = s.text.split(/(?<=[.!?।])\s+|\n+/).find((line) => findAmounts(line).includes(p.value!.amount!));
+      if (sentence) return { sourceId: s.id, quote: sentence.trim().slice(0, 300) };
+    }
+    return null;
+  };
   const ref = (collection: Collection) => (r: string) => idFor(collection, r, 0);
   const termId = ref("terms");
   const conditionId = ref("conditions");
@@ -97,8 +108,8 @@ export function convertExtraction(request: MappingRequest, extraction: Extractio
   const positions = track("positions", extraction.positions).map((p, i) => ({
     id: idFor("positions", p.ref, i),
     status: p.status,
-    disclosure: disclosureOf(p.quotes),
-    sourceRefs: refs(p.quotes),
+    disclosure: saidInPublic(p) ? ("public" as const) : disclosureOf(p.quotes),
+    sourceRefs: [...refs(p.quotes), ...(disclosureOf(p.quotes) === "private" ? [saidInPublic(p)].filter((r) => r !== null) : [])],
     partyId: p.party_id,
     termId: termId(p.term_ref),
     value: toValue(p.value),
@@ -250,7 +261,7 @@ function surfaceConflicts(draft: MandateDraft, origin: Record<Collection, number
     draft.issues.push({
       id: `issue_conflict_${n}`,
       kind: "conflict",
-      message: "The principal gave different values for the same thing without a correction. Choose one before relying on this draft.",
+      message: `The principal gave different values for the same thing without a correction: ${records.flatMap((r) => r.sourceRefs.slice(0, 1).map((s) => `"${s.quote}"`)).slice(0, 3).join(" and ")}. Choose one before relying on this draft.`.slice(0, 500),
       relatedIds: group.ids,
       sourceRefs: records.flatMap((r) => r.sourceRefs).slice(0, 20),
     });

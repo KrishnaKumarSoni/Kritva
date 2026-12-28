@@ -16,6 +16,9 @@ import { clearedNow, publicDealTerms, type NegotiationState } from "./state.ts";
 /** The reason recorded when a session closes because the deal went to another counterparty. */
 export const DEAL_ELSEWHERE_REASON = "The principal agreed terms with another counterparty.";
 
+/** The decision recorded when they agreed to be contacted and Kritva asked which number to keep. */
+export const ASKED_FOR_NUMBER = "Asked for the number to keep.";
+
 /**
  * Where "can I keep your number?" stands after a session closed because the deal went elsewhere:
  * asked (no answer yet), asked_number (they said yes; Kritva asked which number), kept, declined, or
@@ -32,7 +35,7 @@ export function contactState(ctx: SessionContext): "asked" | "asked_number" | "k
       if (keep === true) state = "kept";
       if (keep === false) state = "declined";
     }
-    if (e.type === "message" && state === "asked" && (e.payload as PayloadOf<"message">).direction === "outbound" && /best number/i.test((e.payload as PayloadOf<"message">).text)) state = "asked_number";
+    if (e.type === "decision" && state === "asked" && (e.payload as PayloadOf<"decision">).reason === ASKED_FOR_NUMBER) state = "asked_number";
   }
   return state;
 }

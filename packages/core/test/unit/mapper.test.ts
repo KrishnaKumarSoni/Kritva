@@ -259,3 +259,21 @@ describe("governance at mapping time", () => {
     }
   });
 });
+
+describe("What the other side may hear", () => {
+  const map = async (positions: unknown[], listing = LISTING) => {
+    const base = request();
+    const llm = new FakeLlm([{ json: extraction({ terms: [priceTerm], positions, limits: [minimum], permissions: [approval] } as Parameters<typeof extraction>[0]) }]);
+    const result = await mapToDraft({ ...base, sources: base.sources.map((s) => (s.id === "listing" ? { ...s, text: listing } : s)) }, { llm });
+    if (!result.ok) throw new Error(JSON.stringify(result));
+    return result.draft.positions[0]!;
+  };
+  it("an opening price quoted from the private text is still public when the public text says it too", async () => {
+    const position = await map([{ ...asking, quotes: [{ source_id: "instructions", quote: "Ask me before accepting any offer" }] }]);
+    expect(position.disclosure).toBe("public");
+  });
+  it("a figure only the private text gives stays private", async () => {
+    const position = await map([{ ...asking, value: money(18_000), quotes: [{ source_id: "instructions", quote: "Don't go below ₹18,000" }] }]);
+    expect(position.disclosure).toBe("private");
+  });
+});

@@ -244,8 +244,12 @@ describe("Realtime voice: what the engine reads", () => {
     expect(await dealTurn("இதன் விலை எவ்வளவு?", "டெலிவரி விலை எவ்வளவு?")).toBe("இதன் விலை எவ்வளவு?");
   });
 
-  it("reads the voice model's words when it heard an amount the transcript wrote in words", async () => {
-    expect(await dealTurn("मैं अठारह हज़ार दूँगा", "मैं 18000 दूँगा")).toBe("मैं 18000 दूँगा");
+  it("an amount the transcript wrote in words is the same amount, so their own words are kept", async () => {
+    expect(await dealTurn("मैं अठारह हज़ार दूँगा", "मैं 18000 दूँगा")).toBe("मैं अठारह हज़ार दूँगा");
+  });
+
+  it("reads the voice model's words when it heard an amount the transcript lost", async () => {
+    expect(await dealTurn("मैं इतना दूँगा", "मैं 18000 दूँगा")).toBe("मैं 18000 दूँगा");
   });
 });
 

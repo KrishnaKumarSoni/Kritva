@@ -4,7 +4,7 @@
  * in or out) and where it stands. Operator only. Phone numbers never appear here.
  */
 import type { Hono } from "hono";
-import type { DealGroups, MandateLibrary, NegotiationRecord, PayloadOf, SessionStatus } from "@kritva/core";
+import { projectState, type DealGroups, type MandateLibrary, type NegotiationRecord, type PayloadOf, type SessionStatus } from "@kritva/core";
 
 export type LogOrigin = "test" | "link" | "listing" | "phone_in" | "phone_out";
 
@@ -21,6 +21,8 @@ export interface LogRow {
   calls: { count: number; seconds: number };
   messages: number;
   status: SessionStatus;
+  /** They asked something only the principal can answer. */
+  waitingForAnswer: boolean;
   /** A voice call is connected right now. */
   live: boolean;
 }
@@ -100,6 +102,7 @@ async function logRow(deps: LogDeps, sessionId: string, caseId: string, createdA
     calls: { count, seconds: Math.round(seconds) },
     messages: messages.length,
     status: ctx.status,
+    waitingForAnswer: projectState(ctx).leftWithPrincipal !== null,
     live: live.has(sessionId),
   };
 }

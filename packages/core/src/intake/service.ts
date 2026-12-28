@@ -12,7 +12,7 @@
  */
 import { randomUUID } from "node:crypto";
 import type { ConfirmedMandate } from "../schema/records.ts";
-import type { LibraryDetail, LibraryInput, MandateLibrary } from "../mandate/library.ts";
+import { sameLibraryInput, type LibraryDetail, type LibraryInput, type MandateLibrary } from "../mandate/library.ts";
 import type { IntakeAgent, IntakeTurnOutput } from "./agent.ts";
 import { CHECKLIST_ITEMS, EMPTY_CHECKLIST, EMPTY_FIELDS, type Checklist, type IntakeConversation, type IntakeCounterparty, type IntakeMessage, type IntakeStore, type ReadyCard } from "./store.ts";
 
@@ -132,7 +132,7 @@ export class IntakeService {
     if (!c.readyToPrepare) return { ok: false, code: "not_ready", message: "There's still something to gather first." };
     const next = structuredClone(c);
     let detail: LibraryDetail | null = next.mandateId ? this.#library.get(next.mandateId) : null;
-    const unchanged = detail?.latest?.status === "draft" && next.preparedFields && sameFields(next.preparedFields, next.fields);
+    const unchanged = detail?.latest?.status === "draft" && next.preparedFields && sameLibraryInput(next.preparedFields, next.fields);
     if (!unchanged) {
       const result = next.mandateId ? await this.#library.remap(next.mandateId, next.fields) : await this.#library.create(next.fields);
       if (!result.ok) return { ok: false, code: result.code, message: result.code === "invalid_input" ? `Something's missing: ${result.message}` : "I couldn't put it together just now. Nothing changed; try again in a moment." };
@@ -162,7 +162,7 @@ export class IntakeService {
         out = { reply: `One thing needs sorting before this can go live: ${plain(latest.blockers[0]!)}`, fields: next.fields, checklist: next.checklist, ready: false };
       }
     }
-    const changed = !sameFields(out.fields, next.fields);
+    const changed = !sameLibraryInput(out.fields, next.fields);
     this.#apply(next, out.fields, out.checklist);
     this.#takeCounterparties(next, out.counterparties ?? []);
     next.readyToPrepare = out.ready;
@@ -277,10 +277,6 @@ function message(role: IntakeMessage["role"], text: string, at: string, images: 
 function readyCard(detail: LibraryDetail, mode: ReadyCard["mode"]): ReadyCard {
   const latest = detail.latest!;
   return { kind: "ready", mandateId: detail.mandateId, versionId: latest.versionId, draftHash: latest.draftHash, notes: latest.draft.issues.map((i) => ({ id: i.id, message: i.message })), mode };
-}
-
-function sameFields(a: LibraryInput, b: LibraryInput): boolean {
-  return a.title === b.title && a.principalRole === b.principalRole && a.counterpartyRole === b.counterpartyRole && (a.principalSide ?? null) === (b.principalSide ?? null) && a.publicText === b.publicText && a.privateText === b.privateText;
 }
 
 /** Blocker text in a conversational register. */

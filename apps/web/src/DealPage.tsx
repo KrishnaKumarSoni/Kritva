@@ -501,6 +501,11 @@ function Approvals({ mandateId, board, onRefresh, onError }: { mandateId: string
                   </div>
                 ))}
               </dl>
+              {(a.openRequests?.length ?? 0) > 0 && (
+                <p className="deal-approval-note">
+                  <strong>They also asked for {a.openRequests!.join(", ")}.</strong> Approving says yes to that too. To agree only to these terms, open the negotiation and counter without it.
+                </p>
+              )}
               {held && <p className="deal-approval-note">Held for {a.heldBy}. You can approve this one if that falls through.</p>}
               <div className="deal-approval-actions">
                 {/* The first waiting approval carries the page's orange action; any others stay neutral. */}

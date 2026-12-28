@@ -349,7 +349,7 @@ function languageLabel(code: string): string {
 /** "Hello", "Hi", "Haan ji": a greeting alone says nothing about the language they will speak. */
 export function isGreetingOnly(text: string): boolean {
   const words = text.toLowerCase().replace(/[^\p{L}\p{M}\s]/gu, " ").split(/\s+/).filter(Boolean);
-  return words.length > 0 && words.length <= 3 && words.every((w) => /^(?:hello|helo|hallo|hi|hey|haan|han|ha|ji|haanji|yes|yeah|ok|okay|hlo|हेलो|हैलो|हाँ|हां|जी|नमस्ते)$/u.test(w));
+  return words.length > 0 && words.length <= 3 && words.every((w) => /^(?:hello|helo|hallo|hi|hey|haan|han|ha|ji|haanji|yes|yeah|ok|okay|hlo|hm+|allo|हेलो|हैलो|हलो|हाँ|हां|हम्म|हूँ|अच्छा|जी|नमस्ते|வணக்கம்|ஹலோ|హలో|నమస్తే|ಹಲೋ|ನಮಸ್ಕಾರ|ഹലോ|হ্যালো|নমস্কার|ਹੈਲੋ|હેલો)$/u.test(w));
 }
 
 /** The language a text is written in, from its script; Latin script counts as English. */

@@ -140,6 +140,8 @@ function checkTerm(space: DealSpace, entry: TermEntry, value: Value, proposal: M
   if (!addressed && !unconditional.some((r) => r.kind === "must_equal")) {
     if (entry.principalValue && sameValue(entry.principalValue.value, value)) {
       out.push({ ...base, status: "fits", basis: "principal_value", ruleId: entry.principalValue.positionId, relatedTermId: null, detail: "Matches the principal's stated value." });
+    } else if (entry.principalValue && entry.prefers && isAmount(value) && isAmount(entry.principalValue.value) && (entry.prefers === "higher" ? value.amount > entry.principalValue.value.amount : value.amount < entry.principalValue.value.amount)) {
+      out.push({ ...base, status: "fits", basis: "principal_value", ruleId: entry.principalValue.positionId, relatedTermId: null, detail: "Better for the principal than their stated value." });
     } else if (entry.kind === "restricted") {
       out.push({ ...base, status: "needs_clarification", basis: "unaddressed", ruleId: null, relatedTermId: null, detail: "Not excluded, but the principal has not addressed this value." });
     } else {
@@ -149,6 +151,8 @@ function checkTerm(space: DealSpace, entry: TermEntry, value: Value, proposal: M
   if (out.length === 0) out.push({ ...base, status: "fits", basis: "rule", ruleId: entry.rules[0]?.id ?? null, relatedTermId: null, detail: "Fits the known rules." });
   return out;
 }
+
+const isAmount = (v: Value): v is Extract<Value, { amount: number }> => v.type === "money" || v.type === "quantity";
 
 function checkBounds(base: { termId: string; termName: string }, entry: TermEntry, bounds: RuleRef[], amount: number, proposal: Map<string, Value>): Finding[] {
   const satisfies = (r: RuleRef) => {

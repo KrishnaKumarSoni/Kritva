@@ -90,7 +90,7 @@ Add a `.env` file at the repository root. Git ignores it.
 OPENAI_API_KEY=...
 # Optional overrides
 KRITVA_MAPPING_MODEL=gpt-5.5
-KRITVA_TURN_MODEL=gpt-5.4-mini
+KRITVA_TURN_MODEL=gpt-6-luna
 KRITVA_TURN_REASONING_EFFORT=none
 KRITVA_LOCALE=en-IN
 # Mandate intake agent (the setup chat on the Mandates page)

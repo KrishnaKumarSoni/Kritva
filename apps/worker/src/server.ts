@@ -49,10 +49,23 @@ export class KritvaServer extends DurableObject<Env> {
       sql: durableSql(this.ctx.storage),
       recordings: this.env.RECORDINGS ? r2Recordings(this.env.RECORDINGS) : null,
       emailBinding: this.env.EMAIL ?? null,
+      // One alarm per object: the earliest time wins, and wake() asks again for the rest.
+      wakeAt: (at) =>
+        this.ctx.waitUntil(
+          this.ctx.storage.getAlarm().then(async (set) => {
+            if (set === null || at < set) await this.ctx.storage.setAlarm(at);
+          }),
+        ),
     });
     this.#app = app;
     this.#vobiz = vobiz;
     return app;
+  }
+
+  /** Call-backs due after a wait (phone/vobiz-phone.ts), also when the object was evicted meanwhile. */
+  async alarm(): Promise<void> {
+    this.#server();
+    await this.#vobiz?.wake();
   }
 
   async fetch(request: Request): Promise<Response> {

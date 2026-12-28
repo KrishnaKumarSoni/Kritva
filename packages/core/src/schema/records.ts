@@ -259,6 +259,8 @@ const mandateBody = {
   caseId: Id,
   /** Null on older mandates: the side is then read from the principal's limit (a minimum receives, a maximum pays). */
   principalSide: PrincipalSide.nullable().default(null),
+  /** What the deal is about in a few public words ("TVS Apache RTR 160"), said on calls. Absent on older mandates. */
+  subject: z.string().trim().max(200).nullable().optional(),
   parties: z.array(Party).min(1).max(20),
   sources: z.array(Source).min(1).max(50),
   terms: z.array(Term).max(200),

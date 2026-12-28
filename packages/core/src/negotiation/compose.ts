@@ -47,6 +47,10 @@ export interface ComposeInput {
   language?: string | null;
   view: MandateView;
   publicPrincipalName?: string;
+  /** What the deal is about, in a few public words. */
+  subject?: string | null;
+  /** The name the principal gave for the person they are talking to. */
+  theirName?: string | null;
   publicTerms: OfferTerm[];
   plan: Plan;
   theirMessage: string | null;
@@ -79,6 +83,8 @@ export function composeBrief(input: ComposeInput): Record<string, unknown> {
     opening: plan.opening === true,
     // Only present when they apply, so a single negotiation's brief is unchanged.
     ...(plan.outbound === true ? { calling_them: true } : {}),
+    ...(input.subject ? { subject: input.subject } : {}),
+    ...(input.theirName ? { their_name: input.theirName } : {}),
     open_for_discussion: plan.openForDiscussion === true,
     listing_available: plan.listingAvailable ?? null,
     // The price and the other terms, separately: the guide decides when the price is worth saying again.
@@ -137,9 +143,23 @@ export function composeBrief(input: ComposeInput): Record<string, unknown> {
  * first time instead of learning them from a rejection. Derived from the same plan the checks read.
  */
 function requirements(input: ComposeInput, payload: Record<string, unknown>): string[] {
-  const { plan } = input;
+  const { plan, view } = input;
+  const who = String(payload.who_you_represent);
   const must: string[] = [];
-  if (plan.introduce) must.push(`Introduce yourself once as Kritva, the assistant of ${String(payload.who_you_represent)}, in your first sentence.`);
+  if (plan.introduce) must.push(`Introduce yourself once as Kritva, the assistant of ${who}, in your first sentence.${input.publicPrincipalName ? "" : ` No name was given: outside English, say you are talking on behalf of the ${view.principalRole} in that language's own words, never "the ${view.principalRole}".`}`);
+  if (view.principalSide === "pays") {
+    must.push(`${who} is the one paying: what this is about belongs to them, or is their work to provide. "facts" say what ${who} is looking for or what they already told ${who}: never describe it to them as if it were yours, never vouch for or sell it, and never call your figure the price or the asking price. It is your offer.`);
+  }
+  if (plan.outbound && !plan.opening) {
+    must.push(`You called them; they did not contact you. If they ask who this is or why you called, or have not understood it yet, first say it in one plain sentence: you are Kritva, calling for ${who} ${callPurpose(input)}. Never ask what they want to see, know or discuss as if they had called you.`);
+  }
+  if (plan.lead === "our_price") must.push(`Say what ${who} is offering in a few words, that it is ${String((payload.price as { current: string }).current)}, and ask whether they are interested.`);
+  if (plan.badTime) must.push("They can't talk now: say no problem, sorry for the bad timing, and a short warm goodbye. Ask nothing, mention no amount, and promise no time to call back.");
+  if (plan.farewell) must.push("They are saying goodbye: thank them and say a short warm goodbye. Ask nothing, offer nothing, mention no amount.");
+  if (plan.willCheck) {
+    const what = plan.willCheck.length > 0 ? ` about ${plan.willCheck.join(" and ")} (say it in your own everyday words, from their side of the conversation)` : "";
+    must.push(`Say that you will check with ${who}${what} and get back to them. Nothing about it is agreed, promised or refused, and you mention no amount.${plan.endCall ? " Then thank them and say a short warm goodbye. Ask nothing." : " Then ask lightly whether that is all right."}`);
+  }
   if (payload.their_offer && plan.move === "counter") must.push(`Say their offer of ${String(payload.their_offer)} back as theirs first (never call it "noted") and, in that same sentence, say you can't do it; then put your amount to them clearly as your offer, and hand the turn back.`);
   if (plan.move === "counter" || plan.move === "hold") must.push("Put your offer the way your side says it, as the guide's \"Put an offer the way your side says it\" shows, in the language of your reply.");
   if (plan.move === "compare_terms") must.push("Never repeat the amount of the other option they mention, and never say whether it is a good deal or useful to know.");
@@ -196,7 +216,7 @@ function requirements(input: ComposeInput, payload: Record<string, unknown>): st
   const language = replyLanguage(input);
   const speakIn = `${language ? `Reply in ${language}.` : `They have not spoken yet: use the default language from "How Kritva sounds"${DEFAULT_LANGUAGE ? ` (${DEFAULT_LANGUAGE})` : ""}.`} Use everyday spoken words with the English words people use, never formal or bookish ones, and the feminine forms for yourself (you are a woman).`;
   must.unshift(input.channel === "voice" && plan.opening && plan.outbound
-    ? `You placed this call and they just answered. In two short, warm sentences: say hi, that you are Kritva, calling for the person you represent about what is offered (a few words from the facts), and ask whether now is a good time to talk. Do not mention the price or terms yet. ${speakIn}`
+    ? `You placed this call and they just answered. In two short, warm sentences: say hi${input.theirName ? ` to ${input.theirName} by name` : ""}, that you are Kritva, calling for ${who} ${callPurpose(input)}, and ask whether now is a good time to talk. Do not mention the price or terms yet. ${plan.calledBefore ? "You spoke with them before (recent_conversation): say you are calling back, not that you are calling for the first time. " : ""}${speakIn}`
     : input.channel === "voice" && plan.opening
     ? `This is the start of a live voice call. In one or two short, warm sentences, say hi, who you are and who you're helping, and invite them to talk. Do not mention the price, terms or other details yet. ${speakIn}`
     : input.channel === "voice"
@@ -231,6 +251,12 @@ function requirements(input: ComposeInput, payload: Record<string, unknown>): st
   return must;
 }
 
+/** Why Kritva rang, by side: about something of theirs to buy or hire, or something the principal offers them. */
+function callPurpose(input: ComposeInput): string {
+  const about = input.subject ? `the ${input.subject}` : input.view.principalSide === "pays" ? "what they offer (a few words from the facts)" : "what is offered (a few words from the facts)";
+  return input.view.principalSide === "pays" ? `about ${about}, which is theirs and which ${input.publicPrincipalName || principalLabel(input.view)} is interested in` : `about ${about}, which ${input.publicPrincipalName || principalLabel(input.view)} is offering`;
+}
+
 /** What each wrap-up and follow-up step must say. The decision itself was made and checked in code. */
 function followUpRequirements(input: ComposeInput, payload: Record<string, unknown>): string[] {
   const { plan } = input;
@@ -242,6 +268,8 @@ function followUpRequirements(input: ComposeInput, payload: Record<string, unkno
   if (!f) return must;
   if (f.callBack) must.push(`You are calling them back. After introducing yourself, say you're calling about their offer with news from ${who}.`);
   if (f.messageFromPrincipal) must.push(`Pass on this message from ${who} in your own words: "${f.messageFromPrincipal.slice(0, 300)}". Add no amount or promise of your own.`);
+  if (plan.alsoAgreed?.length) must.push(`Say that ${who} also said yes to what they had asked for: ${plan.alsoAgreed.join("; ")}.`);
+  if (plan.notIncluded?.length) must.push(`Say plainly that these terms are without what they had also asked for: ${plan.notIncluded.join("; ")}.`);
   switch (f.step) {
     case "validity":
     case "contact":
@@ -307,8 +335,13 @@ function earlierInvitations(conversation: Array<{ speaker: "agent" | "counterpar
     .slice(-4);
 }
 
+/** The language to answer in, by name, from what they said. */
+export function theirLanguage(conversation: ComposeInput["conversation"], theirMessage: string | null): string | null {
+  return replyLanguage({ conversation, theirMessage });
+}
+
 /** Their language: the call's, or else the script of their latest message (Latin script reads as English). */
-function replyLanguage(input: ComposeInput): string | null {
+function replyLanguage(input: Pick<ComposeInput, "language" | "theirMessage" | "conversation">): string | null {
   if (input.language) return languageName(input.language);
   // A reply code starts (an approval, an end) follows the language of their latest message.
   const text = input.theirMessage ?? [...input.conversation].reverse().find((m) => m.speaker === "counterparty")?.text ?? "";

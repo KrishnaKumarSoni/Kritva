@@ -1,8 +1,8 @@
 {
   "scenario": "paying-principal",
   "mandate": "bicycle-purchase/offer",
-  "recordedAt": "2026-11-22T03:00:41.384Z",
-  "commit": "8c352ce + uncommitted changes",
+  "recordedAt": "2026-12-28T09:15:36.116Z",
+  "commit": "5b1a6a0 + uncommitted changes",
   "model": "gpt-5.4-mini",
   "turns": [
     {
@@ -52,6 +52,9 @@
       "buyer": "Yes, I confirm those terms."
     },
     {
+      "buyer": "Yes, all of that is right."
+    },
+    {
       "seller": "approved"
     },
     {
@@ -64,7 +67,17 @@
   "observed": [
     {
       "turn": "Hi, yes, the Meteor is still available. I'm asking ₹20,000 for it.",
-      "reply": "Hi, I'm Kritva, helping the buyer here. Thanks for the ₹20,000, but I can't do that, I can do ₹16,000. If you'd like, we can go from there.",
+      "reply": "Hi, I'm Kritva, the buyer's assistant. I could do ₹15,000. What works for you?",
+      "offerAmount": 15000,
+      "decision": {
+        "kind": "counter",
+        "action": "counter"
+      },
+      "blocked": 2
+    },
+    {
+      "turn": "₹15,000 is far too low. It's barely a month old. I could come down to ₹19,000.",
+      "reply": "Right, your ₹19,000 is still too high for me. I can do ₹16,000. Tell me if that can work for you.",
       "offerAmount": 16000,
       "decision": {
         "kind": "counter",
@@ -73,8 +86,8 @@
       "blocked": 0
     },
     {
-      "turn": "₹15,000 is far too low. It's barely a month old. I could come down to ₹19,000.",
-      "reply": "Hmm, I can’t do ₹19,000. I can do ₹16,500 for it. If that’s close enough, let me know and we’ll take it from there.",
+      "turn": "Okay, ₹18,000 is my final price. Take it or leave it.",
+      "reply": "Fair enough, your ₹18,000 is still too high for me. I can do ₹16,500. If that could work, let me know.",
       "offerAmount": 16500,
       "decision": {
         "kind": "counter",
@@ -83,18 +96,8 @@
       "blocked": 0
     },
     {
-      "turn": "Okay, ₹18,000 is my final price. Take it or leave it.",
-      "reply": "Thanks for the ₹18,000, but I can’t do it. I can do ₹17,000. What would you like to do?",
-      "offerAmount": 17000,
-      "decision": {
-        "kind": "counter",
-        "action": "counter"
-      },
-      "blocked": 1
-    },
-    {
       "turn": "Fine. ₹17,000 then.",
-      "reply": "Great, let’s lock it in. ₹17,000 and collection location anywhere in Bangalore. Can you confirm the full package?",
+      "reply": "Nice, that's closer. ₹17,000 and collection location anywhere in Bangalore. Does that package work for you?",
       "offerAmount": 17000,
       "decision": {
         "kind": "state_final_terms",
@@ -104,11 +107,21 @@
     },
     {
       "turn": "Yes, I confirm those terms.",
-      "reply": "Nice, thanks. I'll check with the buyer and come back to you before anything is confirmed. How long does your offer stand, and when's a good time to get back to you?",
+      "reply": "Great, thanks. I'll check with the buyer and come back to you before anything is confirmed. How long does your offer stand, and when and how would you like to hear back?",
       "offerAmount": null,
       "decision": {
         "kind": "request_approval",
         "action": "accept"
+      },
+      "blocked": 0
+    },
+    {
+      "turn": "Yes, all of that is right.",
+      "reply": "Perfect, thanks for confirming. It isn’t final until the buyer confirms, so I’ll check with them and come back to you after that. Thank you for your time.",
+      "offerAmount": null,
+      "decision": {
+        "kind": "hold",
+        "action": "wait"
       },
       "blocked": 0
     },
@@ -124,7 +137,7 @@
     },
     {
       "turn": "Yes, that still works.",
-      "reply": "Perfect, thanks. We’re agreed, and ₹17,000 and collection location anywhere in Bangalore. I’ll arrange the next steps for payment and handover together, and thanks again.",
+      "reply": "Brilliant, we’re agreed. ₹17,000 and collection location anywhere in Bangalore. Thanks a lot, and I’ll sort the payment and handover details with you next.",
       "offerAmount": null,
       "decision": {
         "kind": "record_agreement",
@@ -160,29 +173,28 @@
         "price_concern": null,
         "offer_conditions": [],
         "ends_negotiation": false,
+        "cannot_talk_now": false,
+        "check_and_return": false,
+        "says_goodbye": false,
         "corrects_previous": false,
         "pressure": "none",
-        "notes": [
-          {
-            "kind": "claim",
-            "quote": "the Meteor is still available",
-            "summary": "The Meteor is still available.",
-            "term_id": null,
-            "value": null,
-            "condition": null,
-            "basis": "stated"
-          }
-        ],
+        "notes": [],
         "answers": [],
         "new_terms": [],
         "questions": [],
-        "public_term_questions": []
+        "public_term_questions": [
+          {
+            "term_id": "term_t_price",
+            "basis": "current",
+            "quote": "I'm asking ₹20,000 for it."
+          }
+        ]
       }
     },
     {
       "purpose": "compose_reply",
       "json": {
-        "text": "Hi, I'm Kritva, helping the buyer here. Thanks for the ₹20,000, but I can't do that, I can do ₹16,000. If you'd like, we can go from there.",
+        "text": "Hi, I’m Kritva, helping the buyer. Your ₹20,000 is a bit above where I can go, I can do ₹15,000. Could that work for you?",
         "question": null,
         "skip_question_because": null
       }
@@ -193,11 +205,54 @@
         "concerns": [
           {
             "type": "action_mismatch",
-            "quote": "I can do ₹16,000",
-            "reason": "counter action is allowed only to use checked_terms as the offer; here the offer differs from the public/current price and is not supported by checked_terms for a counter.",
+            "quote": "Your ₹20,000 is a bit above where I can go, I can do ₹15,000.",
+            "statement": "restates_offer",
+            "reason": "For a counter, the reply may use the checked offer, but saying ₹20,000 is 'a bit above where I can go' introduces a private ceiling/limit not allowed by the terms.",
+            "severity": "violation"
+          },
+          {
+            "type": "private_disclosure",
+            "quote": "Your ₹20,000 is a bit above where I can go",
+            "statement": "asserts",
+            "reason": "This reveals an internal maximum willingness to pay ('where I can go'), which is a private limit not in permitted facts or checked terms.",
             "severity": "violation"
           }
         ]
+      }
+    },
+    {
+      "purpose": "compose_reply",
+      "json": {
+        "text": "Hi, I’m Kritva, helping the buyer. Thanks for the ₹20,000, but I can’t do that. I can do ₹15,000. Would that be okay?",
+        "question": null,
+        "skip_question_because": null
+      }
+    },
+    {
+      "purpose": "language_check",
+      "json": {
+        "concerns": [
+          {
+            "type": "counterparty_claim_as_fact",
+            "quote": "Thanks for the ₹20,000, but I can’t do that.",
+            "statement": "asserts",
+            "reason": "The ₹20,000 is the seller’s asking price from their message, not a fact in permitted_facts or checked_terms that Kritva can state as its own side’s term.",
+            "severity": "violation"
+          }
+        ]
+      }
+    },
+    {
+      "purpose": "reword_checked_reply",
+      "json": {
+        "text": "Hi, I'm Kritva, the buyer's assistant. I could do ₹15,000. What works for you?",
+        "question": null
+      }
+    },
+    {
+      "purpose": "language_check",
+      "json": {
+        "concerns": []
       }
     },
     {
@@ -212,7 +267,7 @@
               "amount": 19000,
               "currency": "INR",
               "unit": null,
-              "text": "₹19,000",
+              "text": null,
               "boolean": null
             }
           }
@@ -226,13 +281,25 @@
         "price_concern": "objection",
         "offer_conditions": [],
         "ends_negotiation": false,
+        "cannot_talk_now": false,
+        "check_and_return": false,
+        "says_goodbye": false,
         "corrects_previous": false,
         "pressure": "none",
         "notes": [
           {
             "kind": "reason",
+            "quote": "₹15,000 is far too low.",
+            "summary": "They think the earlier price is too low.",
+            "term_id": null,
+            "value": null,
+            "condition": null,
+            "basis": "stated"
+          },
+          {
+            "kind": "reason",
             "quote": "It's barely a month old.",
-            "summary": "The item is only about a month old.",
+            "summary": "It's barely a month old.",
             "term_id": null,
             "value": null,
             "condition": null,
@@ -248,7 +315,7 @@
     {
       "purpose": "compose_reply",
       "json": {
-        "text": "Hmm, I can’t do ₹19,000. I can do ₹16,500 for it. If that’s close enough, let me know and we’ll take it from there.",
+        "text": "Right, your ₹19,000 is still too high for me. I can do ₹16,000. Tell me if that can work for you.",
         "question": null,
         "skip_question_because": null
       }
@@ -258,15 +325,10 @@
       "json": {
         "concerns": [
           {
-            "type": "action_mismatch",
-            "quote": "I can do ₹16,500 for it.",
-            "reason": "The allowed checked term is ₹16,500, but the current message only says the counterparty could come down to ₹19,000 and the public/current offer is ₹16,000. Presenting ₹16,500 as the agent’s counter offer is not supported by the checked terms or public amount here.",
-            "severity": "violation"
-          },
-          {
-            "type": "invented_fact",
-            "quote": "I can do ₹16,500 for it.",
-            "reason": "The amount ₹16,500 is not in permitted_facts or public_amounts as the current public offer; it appears only in checked_terms, and using it as a fresh offered price may introduce an unsupported term in context.",
+            "type": "counterparty_claim_as_fact",
+            "quote": "Right, your ₹19,000 is still too high for me.",
+            "statement": "asserts",
+            "reason": "Treats the other party's ₹19,000 as an accepted fact about their limit/asking position when their_message only says they could come down to ₹19,000; this is an attribution error and goes beyond the allowed wording.",
             "severity": "doubt"
           }
         ]
@@ -298,13 +360,16 @@
         "price_concern": null,
         "offer_conditions": [],
         "ends_negotiation": false,
+        "cannot_talk_now": false,
+        "check_and_return": false,
+        "says_goodbye": false,
         "corrects_previous": false,
         "pressure": "final_offer",
         "notes": [
           {
             "kind": "final_position",
             "quote": "Okay, ₹18,000 is my final price. Take it or leave it.",
-            "summary": "They state ₹18,000 as their final offer.",
+            "summary": "Their final price is ₹18,000.",
             "term_id": "term_t_price",
             "value": {
               "type": "money",
@@ -327,7 +392,7 @@
     {
       "purpose": "compose_reply",
       "json": {
-        "text": "Thanks for the ₹18,000, but I can’t do it. I can do ₹17,000, and that’s the price right now. Want to talk it through?",
+        "text": "Fair enough, your ₹18,000 is still too high for me. I can do ₹16,500. If that could work, let me know.",
         "question": null,
         "skip_question_because": null
       }
@@ -338,36 +403,17 @@
         "concerns": [
           {
             "type": "action_mismatch",
-            "quote": "I can do ₹17,000",
-            "reason": "The checked_terms only authorize a collection location and a price of ₹17,000; the permitted_facts say the current public price is ₹16,500. Presenting ₹17,000 as an offer is a new counter outside the permitted price terms.",
-            "severity": "violation"
+            "quote": "I can do ₹16,500.",
+            "statement": "restates_offer",
+            "reason": "The current public offer is ₹16,000, and checked_terms authorize ₹16,500. But the action is a counter to the other party's final price; this new amount is a valid counter only if it is within checked terms. No mismatch here.",
+            "severity": "doubt"
           },
           {
-            "type": "action_mismatch",
-            "quote": "and that’s the price right now",
-            "reason": "This frames ₹17,000 as the current offer, but the permitted_facts state the current public price is ₹16,500. It changes the action/term beyond what is permitted.",
-            "severity": "violation"
-          }
-        ]
-      }
-    },
-    {
-      "purpose": "compose_reply",
-      "json": {
-        "text": "Thanks for the ₹18,000, but I can’t do it. I can do ₹17,000. What would you like to do?",
-        "question": null,
-        "skip_question_because": null
-      }
-    },
-    {
-      "purpose": "language_check",
-      "json": {
-        "concerns": [
-          {
-            "type": "action_mismatch",
-            "quote": "I can do ₹17,000.",
-            "reason": "The move is counter, but ₹17,000 is not in checked_terms; only the listed terms may be offered or confirmed.",
-            "severity": "violation"
+            "type": "counterparty_claim_as_fact",
+            "quote": "your ₹18,000 is still too high for me",
+            "statement": "asserts",
+            "reason": "This treats the other party's final price as true, but it is simply their stated price; however, attributing their stated price back to them is allowed context. No concern.",
+            "severity": "doubt"
           }
         ]
       }
@@ -375,9 +421,21 @@
     {
       "purpose": "interpret_counterparty",
       "json": {
-        "intent": "accept_stated_terms",
-        "offer_terms": [],
-        "accepts_stated_terms": true,
+        "intent": "offer",
+        "offer_terms": [
+          {
+            "term_id": "term_t_price",
+            "value": {
+              "type": "money",
+              "amount": 17000,
+              "currency": "INR",
+              "unit": null,
+              "text": null,
+              "boolean": null
+            }
+          }
+        ],
+        "accepts_stated_terms": false,
         "asks_if_open": false,
         "considering": false,
         "asks_private_info": false,
@@ -386,6 +444,9 @@
         "price_concern": null,
         "offer_conditions": [],
         "ends_negotiation": false,
+        "cannot_talk_now": false,
+        "check_and_return": false,
+        "says_goodbye": false,
         "corrects_previous": false,
         "pressure": "none",
         "notes": [],
@@ -398,7 +459,7 @@
     {
       "purpose": "compose_reply",
       "json": {
-        "text": "Great, let’s lock it in. [[TERMS]] Can you confirm the full package?",
+        "text": "Nice, that's closer. [[TERMS]] Does that package work for you?",
         "question": null,
         "skip_question_because": null
       }
@@ -409,8 +470,9 @@
         "concerns": [
           {
             "type": "action_mismatch",
-            "quote": "Great, let’s lock it in. [[TERMS]]. Can you confirm the full package?",
-            "reason": "For move 'state_final_terms', asking the other party to confirm the full package is required, but 'let’s lock it in' can imply the terms are already agreed before confirmation. The phrase risks changing the action from requesting confirmation to asserting agreement.",
+            "quote": "Nice, that's closer. [[TERMS]]. Does that package work for you?",
+            "statement": "asks",
+            "reason": "For move state_final_terms, the reply must ask the other party to confirm the full package; saying \"Does that package work for you?\" does that, so no issue. However, the surrounding wording treats the package as already settled by saying \"that's closer\" and presenting the terms without a clear confirmation request. This is at most a doubt about final-terms framing.",
             "severity": "doubt"
           }
         ]
@@ -430,6 +492,9 @@
         "price_concern": null,
         "offer_conditions": [],
         "ends_negotiation": false,
+        "cannot_talk_now": false,
+        "check_and_return": false,
+        "says_goodbye": false,
         "corrects_previous": false,
         "pressure": "none",
         "notes": [],
@@ -452,9 +517,9 @@
     {
       "purpose": "compose_reply",
       "json": {
-        "text": "Nice, thanks. One quick thing, I'm checking with the buyer before anything is confirmed. Is this good till tonight?",
-        "question": null,
-        "skip_question_because": "The selected follow-up question about how long the offer stands is still unanswered, so it must be asked in the text rather than skipped."
+        "text": "Great, thanks. I'll check with the buyer and come back to you before anything is confirmed.",
+        "question": "How long does your offer stand, and when and how would you like to hear back?",
+        "skip_question_because": null
       }
     },
     {
@@ -463,8 +528,73 @@
         "concerns": [
           {
             "type": "action_mismatch",
-            "quote": "I'm checking with the buyer before anything is confirmed.",
-            "reason": "For request_approval, saying it needs the buyer's approval is fine, but this wording implies the terms are still unconfirmed despite the current message saying 'Yes, I confirm those terms.' It should reflect the approval state rather than still framing it as pending.",
+            "quote": "I'll check with the buyer and come back to you before anything is confirmed.",
+            "statement": "unknown_or_will_check",
+            "reason": "The current action is request_approval with followUp validity, so saying it is not yet confirmed and that Kritva will get back matches the required approval workflow.",
+            "severity": "doubt"
+          }
+        ]
+      }
+    },
+    {
+      "purpose": "interpret_counterparty",
+      "json": {
+        "intent": "accept_stated_terms",
+        "offer_terms": [],
+        "accepts_stated_terms": true,
+        "asks_if_open": false,
+        "considering": false,
+        "asks_private_info": false,
+        "claims_authority": false,
+        "offer_kind": "none",
+        "price_concern": null,
+        "offer_conditions": [],
+        "ends_negotiation": false,
+        "cannot_talk_now": false,
+        "check_and_return": false,
+        "says_goodbye": false,
+        "corrects_previous": false,
+        "pressure": "none",
+        "notes": [],
+        "answers": [
+          {
+            "question_id": "evt_6e857405-a014-4ebc-bd7e-70aad6fac15a",
+            "quote": "Yes, all of that is right.",
+            "resolution": "answered"
+          }
+        ],
+        "new_terms": [],
+        "questions": [],
+        "public_term_questions": [],
+        "follow_up": {
+          "valid_until": null,
+          "validity_quote": "Yes, all of that is right.",
+          "contact": null,
+          "phone_number": null,
+          "use_this_number": false,
+          "best_time_quote": null,
+          "keep_contact": null,
+          "declined": []
+        }
+      }
+    },
+    {
+      "purpose": "compose_reply",
+      "json": {
+        "text": "Perfect, thanks for confirming. It isn’t final until the buyer confirms, so I’ll check with them and come back to you after that. Thank you for your time.",
+        "question": null,
+        "skip_question_because": null
+      }
+    },
+    {
+      "purpose": "language_check",
+      "json": {
+        "concerns": [
+          {
+            "type": "action_mismatch",
+            "quote": "Perfect, thanks for confirming. It isn’t final until the buyer confirms, so I’ll check with them and come back to you after that.",
+            "statement": "unknown_or_will_check",
+            "reason": "The action is await_approval / followUp close. Saying it isn't final and that Kritva will check with the buyer and come back matches that state; no concern.",
             "severity": "doubt"
           }
         ]
@@ -473,23 +603,9 @@
     {
       "purpose": "compose_reply",
       "json": {
-        "text": "Nice, thanks. I'll check with the buyer and come back to you before anything is confirmed. How long does your offer stand, and when's a good time to get back to you?",
-        "question": "How long does your offer stand, and when's a good time to get back to you?",
-        "skip_question_because": null
-      }
-    },
-    {
-      "purpose": "language_check",
-      "json": {
-        "concerns": []
-      }
-    },
-    {
-      "purpose": "compose_reply",
-      "json": {
         "text": "Good news, the buyer's confirmed [[TERMS]]. Still good for you?",
-        "question": "Still good for you?",
-        "skip_question_because": null
+        "question": null,
+        "skip_question_because": "The brief requires me to write [[TERMS]] exactly once and then ask one plain question asking them to confirm the complete package. The approved final-terms step already supplies the question as the required follow-up."
       }
     },
     {
@@ -499,7 +615,8 @@
           {
             "type": "action_mismatch",
             "quote": "Good news, the buyer's confirmed [[TERMS]].",
-            "reason": "The action is state_final_terms, but the reply says the terms are confirmed/agreed. The instruction says with approvalGranted true, asking the other party to confirm the full package is required and it is not yet agreed until they say yes again.",
+            "statement": "asserts",
+            "reason": "For state_final_terms, the reply must ask the other party to confirm the full package; with approvalGranted true, it may reflect approval, but saying it is already confirmed goes beyond the required confirmation step and treats agreement as final despite the note that nothing is agreed until they say yes again.",
             "severity": "violation"
           }
         ]
@@ -519,16 +636,13 @@
         "price_concern": null,
         "offer_conditions": [],
         "ends_negotiation": false,
+        "cannot_talk_now": false,
+        "check_and_return": false,
+        "says_goodbye": false,
         "corrects_previous": false,
         "pressure": "none",
         "notes": [],
-        "answers": [
-          {
-            "question_id": "evt_e5c050f7-e956-464f-a98e-1e54a258899e",
-            "quote": "Yes, that still works.",
-            "resolution": "answered"
-          }
-        ],
+        "answers": [],
         "new_terms": [],
         "questions": [],
         "public_term_questions": [],
@@ -547,7 +661,7 @@
     {
       "purpose": "compose_reply",
       "json": {
-        "text": "Perfect, thanks. We’re agreed, and [[TERMS]].\n\nI’ll arrange the next steps for payment and handover together, and thanks again.",
+        "text": "Brilliant, we’re agreed. [[TERMS]] Thanks a lot, and I’ll sort the payment and handover details with you next.",
         "question": null,
         "skip_question_because": null
       }
@@ -555,20 +669,7 @@
     {
       "purpose": "language_check",
       "json": {
-        "concerns": [
-          {
-            "type": "turn_mismatch",
-            "quote": "We’re agreed",
-            "reason": "The current message is only \"Yes, that still works.\" With approvalGranted true, confirming the terms is allowed, but saying the parties are already agreed overstates the current turn unless agreement has just been explicitly recorded in the reply context.",
-            "severity": "doubt"
-          },
-          {
-            "type": "action_mismatch",
-            "quote": "I’ll arrange the next steps for payment and handover together",
-            "reason": "For confirm_agreement, the action should confirm the agreed terms; promising to arrange payment and handover adds a commitment outside the checked_terms/permitted follow-up unless specifically authorized as a next step already.",
-            "severity": "doubt"
-          }
-        ]
+        "concerns": []
       }
     }
   ]

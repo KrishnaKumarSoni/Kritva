@@ -39,6 +39,7 @@ class FakeDialer implements Dialer {
   readonly calls: CallView[] = [];
   readonly numbers: string[] = [];
   readonly hungUp: string[] = [];
+  readonly requests: Array<string | undefined> = [];
   /** Numbers (digits only) this server isn't allowed to call. */
   readonly blocked = new Set<string>();
   canDial(to: string) {
@@ -46,6 +47,7 @@ class FakeDialer implements Dialer {
   }
   async call(input: { sessionId: string; to: string; clientRequestId?: string }) {
     this.numbers.push(input.to);
+    this.requests.push(input.clientRequestId);
     const call: CallView = { callId: `call_${this.calls.length + 1}`, sessionId: input.sessionId, to: "91******2345", state: "ringing", outcome: null, startedAt: new Date().toISOString() };
     this.calls.push(call);
     return { ok: true as const, call };
@@ -296,6 +298,37 @@ describe("several counterparties: the call-everyone campaign reaches each person
     const started = await call("POST", `/api/operator/library/${mandateId}/start`);
     expect(started.json.started).toEqual([]);
     expect(dialer.numbers).toEqual([]);
+  });
+
+  it("someone who didn't pick up is called again in the same negotiation; someone who talked is not", async () => {
+    const dialer = new FakeDialer();
+    const { call, mandateId, say } = groupSetup(5, dialer);
+    await call("POST", `/api/operator/library/${mandateId}/counterparties`, { name: "Ravi", phone: "98450 12345" });
+    await call("POST", `/api/operator/library/${mandateId}/counterparties`, { name: "Asha", phone: "98450 67890" });
+    await call("POST", `/api/operator/library/${mandateId}/start`);
+    await say(dialer.calls[1]!.sessionId, "Tell me more.");
+    Object.assign(dialer.calls[0]!, { state: "ended", outcome: "no_answer" });
+    Object.assign(dialer.calls[1]!, { state: "ended", outcome: "completed" });
+    const plan = (await call("GET", `/api/operator/library/${mandateId}/board`)).json.campaign;
+    expect(plan.call.map((x: { name: string; sessionId: string }) => [x.name, x.sessionId])).toEqual([["Ravi", dialer.calls[0]!.sessionId]]);
+    await call("POST", `/api/operator/library/${mandateId}/start`);
+    expect(dialer.calls.map((c) => c.sessionId)).toEqual([dialer.calls[0]!.sessionId, dialer.calls[1]!.sessionId, dialer.calls[0]!.sessionId]);
+    expect(new Set(dialer.requests).size).toBe(3);
+  });
+
+  it("calling someone whose negotiation ended without a deal starts a new one with them", async () => {
+    const dialer = new FakeDialer();
+    const { call, mandateId, engine } = groupSetup(5, dialer);
+    const entry = (await call("POST", `/api/operator/library/${mandateId}/counterparties`, { name: "Ravi", phone: "98450 12345" })).json.entry;
+    await call("POST", `/api/operator/library/${mandateId}/start`);
+    const first = dialer.calls[0]!;
+    Object.assign(first, { state: "ended", outcome: "completed" });
+    await engine.endNegotiation({ sessionId: first.sessionId, reason: "No deal." });
+    const again = await call("POST", `/api/operator/library/${mandateId}/counterparties/${entry.id}/call`, {});
+    expect(again.status).toBe(202);
+    expect(again.json.call.sessionId).not.toBe(first.sessionId);
+    expect((await engine.state(first.sessionId)).status).toBe("no_agreement");
+    expect((await engine.state(again.json.call.sessionId)).status).toBe("active");
   });
 
   it("pressing Call twice rings them once while the first call is on its way", async () => {

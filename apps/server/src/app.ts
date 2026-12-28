@@ -324,8 +324,9 @@ export function createApp(deps: AppDeps): Hono {
     let reply = result.reply;
     let via: "text" | "voice" | "call" = result.followUp.via;
     if (via === "call" && result.followUp.phone) {
-      const placed = deps.followUps ? await deps.followUps.start(sessionId, result.followUp.phone) : { ok: false };
-      // Without call-backs set up (or when the call can't be placed), the follow-up goes to the chat instead.
+      const callBacks = deps.followUps ?? deps.vobiz ?? null;
+      const placed = callBacks ? await callBacks.start(sessionId, result.followUp.phone) : { ok: false };
+      // Without call-backs set up, or with no number that may be called, the follow-up goes to the chat instead.
       if (!placed.ok && !deps.followUps) {
         const sent = await engine.followUp({ sessionId, channel: "text", callBack: false });
         reply = sent.ok ? sent.reply : null;
@@ -718,7 +719,7 @@ function commitmentsView(ctx: SessionContext, state: NegotiationState, locale: s
     currentCounterpartyOffer: model.currentCounterpartyOffer ? offer(model.currentCounterpartyOffer) : null,
     currentPrincipalOffer: model.currentPrincipalOffer ? offer(model.currentPrincipalOffer) : null,
     offers: [...model.offers].reverse().map(offer),
-    agreement: model.agreement ? { terms: orderTerms(state.view, model.agreement.terms).map(line), approved: model.agreement.approvalId !== null, obligations: model.agreement.obligations.map((o) => o.description) } : null,
+    agreement: model.agreement ? { terms: orderTerms(state.view, model.agreement.terms).map(line), approved: model.agreement.approvalId !== null, alsoAgreed: state.alsoAgreed, obligations: model.agreement.obligations.map((o) => o.description) } : null,
     noAgreement: model.outcome === "no_agreement" ? noAgreementSummary(model, options) : null,
     decisions,
   };
@@ -758,12 +759,16 @@ function operatorState(state: NegotiationState, locale: string) {
           purpose: state.pendingApproval.purpose,
           requestedAction: state.pendingApproval.requestedAction,
           breachedRules: state.pendingApproval.breachedRuleIds.map((id) => ruleText(state, id, locale)),
+          // What they asked for that the mandate doesn't cover: approving says yes to these too.
+          openRequests: state.pendingApproval.openRequests,
           // The exact terms under review: the pending offer itself, not the buyer-facing outcome.
           terms: termsView(state.view, pendingTerms(state), locale),
           // The same terms as typed values, for a counter the principal edits.
           editable: orderTerms(state.view, pendingTerms(state) ?? []).map((t) => ({ termId: t.termId, name: state.view.terms.get(t.termId)?.name ?? t.termId, value: t.value, negotiated: t.termId === state.view.negotiable?.termId })),
         }
       : null,
+    // What Kritva told them it would check: only the principal can answer it.
+    waitingForAnswer: state.leftWithPrincipal,
     paused: state.status === "paused",
     negotiable: n
       ? { name: n.name, opening: money(n.opening), limit: money(n.limit), limitKind: n.direction === "up" ? "minimum" : "maximum", currentAsk: money(state.currentAsk), canConcede: n.canConcede }
