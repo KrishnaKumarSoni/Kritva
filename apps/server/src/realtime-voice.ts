@@ -14,7 +14,7 @@
 import { readFileSync } from "node:fs";
 import type { Hono } from "hono";
 import type { NegotiationEngine, NegotiationRecord, PayloadOf, ReplyViolation } from "@kritva/core";
-import { CONVERSATION_MISTAKES, CONVERSATION_TONE, contactState, DEFAULT_LANGUAGE, findAmounts, textFile } from "@kritva/core";
+import { CONVERSATION_MISTAKES, CONVERSATION_TONE, contactState, DEFAULT_LANGUAGE, findAmounts, textFile, typedHindi } from "@kritva/core";
 import type { LiveCalls } from "./live-calls.ts";
 
 // ---------- Settings ----------
@@ -352,13 +352,14 @@ export function isGreetingOnly(text: string): boolean {
   return words.length > 0 && words.length <= 3 && words.every((w) => /^(?:hello|helo|hallo|hi|hey|haan|han|ha|ji|haanji|yes|yeah|ok|okay|hlo|hm+|allo|हेलो|हैलो|हलो|हाँ|हां|हम्म|हूँ|अच्छा|जी|नमस्ते|வணக்கம்|ஹலோ|హలో|నమస్తే|ಹಲೋ|ನಮಸ್ಕಾರ|ഹലോ|হ্যালো|নমস্কার|ਹੈਲੋ|હેલો)$/u.test(w));
 }
 
-/** The language a text is written in, from its script; Latin script counts as English. */
 /**
  * The language to answer in after their words: their script is a fact, but a few English words ("yes",
  * "mesh back") on a call in another language are not a switch. Whole English sentences, or asking for English, are.
  */
 export function heardLanguage(text: string, current: string, spokeIndian = false): string {
-  const language = scriptLanguage(text);
+  const language = spokenLanguage(text);
+  // "English mein baat karo" asks for English in Hindi.
+  if (scriptLanguage(text) === "en" && /\b(?:english|angrezi)\b/i.test(text) && !/\bhindi\b/i.test(text)) return "en";
   if (language !== "en" || current === "en") return language;
   // Once they have spoken an Indian language on this call, English sentences do not switch it: only asking for English does.
   if (spokeIndian) return /english|angrezi|अंग्रेज़ी|अंग्रेजी|इंग्लिश/i.test(text) ? "en" : current;
@@ -366,6 +367,13 @@ export function heardLanguage(text: string, current: string, spokeIndian = false
   return words >= 5 || /\b(english|angrezi)\b/i.test(text) ? "en" : current;
 }
 
+/** The language they spoke: from the script, and Hindi is Hindi when it was written down in Latin letters ("kitna hoga"). */
+export function spokenLanguage(text: string): string {
+  const language = scriptLanguage(text);
+  return language === "en" && typedHindi(text) ? "hi" : language;
+}
+
+/** The language a text is written in, from its script; Latin script counts as English. */
 export function scriptLanguage(text: string): string {
   if (/\p{Script=Devanagari}/u.test(text)) return "hi";
   if (/\p{Script=Tamil}/u.test(text)) return "ta";
@@ -931,7 +939,7 @@ export class RealtimeCall {
       this.#log({ kind: "heard", source: heard === transcript ? "transcript" : "voice_model", transcript, modelWords });
       // The script they were transcribed in is a fact; the model's own label is a guess (it took Telugu for
       // Tamil, and English asked for mid-call for Hindi). Only with nothing heard does the label count.
-      if (heard && scriptLanguage(heard) !== "en") this.#spokeIndian = true;
+      if (heard && spokenLanguage(heard) !== "en") this.#spokeIndian = true;
       this.#language = heard ? heardLanguage(heard, this.#language, this.#spokeIndian) : /^[a-z]{2,3}$/.test(args.language ?? "") ? args.language! : this.#language;
       if (acknowledgement) {
         this.#lastOwnWords = acknowledgement;
@@ -982,7 +990,7 @@ export class RealtimeCall {
       const itemId = this.#lastUserItem;
       const theirs = (await this.#transcript(itemId)) || "(not transcribed)";
       const said = theirs === "(not transcribed)" ? spoken : theirs;
-      if (scriptLanguage(said) !== "en") this.#spokeIndian = true;
+      if (spokenLanguage(said) !== "en") this.#spokeIndian = true;
       if (!isGreetingOnly(said)) this.#language = heardLanguage(said, this.#language, this.#spokeIndian);
       const recorded = await this.#d.engine.recordVoiceAnswer({
         sessionId: this.#d.sessionId,

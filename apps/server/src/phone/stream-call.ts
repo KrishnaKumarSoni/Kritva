@@ -15,7 +15,7 @@
  * - the end: silence, the time limit, the engine's "end the call", or the caller hanging up.
  *
  * Keeping the wait short: hearing starts in the pause itself, before it is long enough to be the end of
- * their turn; the voice is made as a stream, and is prepared while a reply is still being reviewed. A
+ * their turn, and so does reading what they said (engine.prepareReply); the voice is made as a stream, and is prepared while a reply is still being reviewed. A
  * prepared reply is played only if the engine records exactly those words.
  *
  * A slow turn gets a short thinking sound ("Hmm...", "अच्छा..."), as voice-waiting-guide.md asks: never
@@ -26,7 +26,7 @@ import { randomUUID } from "node:crypto";
 import { DEFAULT_LANGUAGE, newEventId, type NegotiationEngine, type NegotiationRecord } from "@kritva/core";
 import { fromBase64, pcmMs, rms16, sentences, toBase64, concat, VoiceStream } from "./audio.ts";
 import type { PhoneSpeech } from "./sarvam.ts";
-import { heardLanguage, isGreetingOnly, scriptLanguage } from "../realtime-voice.ts";
+import { heardLanguage, isGreetingOnly, scriptLanguage, spokenLanguage } from "../realtime-voice.ts";
 import type { EndReason } from "./phone-call.ts";
 
 /** The WebSocket Vobiz opened, as the call sees it. */
@@ -79,7 +79,7 @@ interface VadSettings {
   maxUtteranceMs: number;
 }
 
-const VAD: VadSettings = { threshold: 450, earlySilenceMs: 240, endSilenceMs: 700, maxSilenceMs: 1_200, minSpeechMs: 150, bargeInMs: 350, greetingBargeInMs: 900, preRollMs: 240, maxUtteranceMs: 15_000 };
+const VAD: VadSettings = { threshold: 450, earlySilenceMs: 140, endSilenceMs: 700, maxSilenceMs: 1_200, minSpeechMs: 150, bargeInMs: 350, greetingBargeInMs: 900, preRollMs: 240, maxUtteranceMs: 15_000 };
 /** The line's own noise is the quietest moment of the last two seconds; speech is well above it. */
 const NOISE_FRAMES = 100;
 const ABOVE_NOISE = 2.5;
@@ -357,10 +357,21 @@ export class StreamCall {
   #hearEarly() {
     const early: { heard: Promise<Heard | null>; result: Heard | null; done: boolean } = { heard: Promise.resolve(null), result: null, done: false };
     early.heard = this.#d.speech.transcribe(concat(this.#frames), this.#inRate).then(
-      (heard) => (early.result = heard),
+      (heard) => {
+        early.result = heard;
+        // They have not gone on: Kritva starts reading what they said while the pause runs.
+        if (this.#early === early) this.#readAhead(heard);
+        return heard;
+      },
       () => null,
     ).finally(() => (early.done = true));
     this.#early = early;
+  }
+
+  /** Starts the reply's reading before their turn is known to be over. Nothing is said or recorded from it. */
+  #readAhead(heard: Heard) {
+    if (this.#opening || this.#thinking || this.#hearing > 0 || (heard.language && !this.#languages.has(heard.language)) || heard.text.replace(/[\s.,!?।]/g, "").length < 2) return;
+    void this.#d.engine.prepareReply({ sessionId: this.#d.sessionId, text: [...this.#words, heard.text].join(" ").slice(0, 2_000) }).catch(() => undefined);
   }
 
   /** The silence that ends this utterance: short once its words are known and finished, longer otherwise. */
@@ -404,7 +415,7 @@ export class StreamCall {
     }
     // The same rules as a browser call: a bare "Hello" or "हाँ जी" switches nothing, and once they have spoken
     // Hindi the call stays in Hindi unless they ask for English (realtime-voice.ts).
-    if (scriptLanguage(text) !== "en") this.#spokeIndian = true;
+    if (spokenLanguage(text) !== "en") this.#spokeIndian = true;
     if (!isGreetingOnly(text)) this.#language = heardLanguage(text, this.#language, this.#spokeIndian);
     this.#askedAgain = false;
     if (this.#words.length === 0) this.#wordsSince = Date.now();

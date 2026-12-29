@@ -14,7 +14,7 @@ const EFFORTS = new Set(["none", "minimal", "low", "medium", "high", "xhigh", "m
 export const DEFAULT_TURN_MODEL = "gpt-6-luna";
 
 /** OpenAI's processing tier for turn-time calls: "priority" answers sooner and costs more per token. */
-const turnTier = (env: NodeJS.ProcessEnv) => (env.KRITVA_TURN_SERVICE_TIER === "priority" ? ("priority" as const) : undefined);
+export const turnTier = (env: NodeJS.ProcessEnv) => (env.KRITVA_TURN_SERVICE_TIER === "priority" ? ("priority" as const) : undefined);
 
 export function createTurnLlmFromEnv(env: NodeJS.ProcessEnv = process.env): OpenAIStructuredLlm {
   const apiKey = env.OPENAI_API_KEY;
@@ -27,6 +27,11 @@ export function createTurnLlmFromEnv(env: NodeJS.ProcessEnv = process.env): Open
     serviceTier: turnTier(env),
     reasoningEffort: EFFORTS.has(effort) ? (effort as ReasoningEffort) : undefined,
   });
+}
+
+/** The model that reads a caller's words and reacts to them on a phone call, where every 100 ms is heard. */
+export function createSpokenLlmFromEnv(env: NodeJS.ProcessEnv = process.env): OpenAIStructuredLlm {
+  return createTurnLlmFromEnv({ ...env, KRITVA_TURN_MODEL: env.KRITVA_SPOKEN_MODEL ?? env.KRITVA_TURN_MODEL, KRITVA_TURN_TIMEOUT_MS: env.KRITVA_SPOKEN_TIMEOUT_MS ?? "6000" });
 }
 
 export function createMappingLlmFromEnv(env: NodeJS.ProcessEnv = process.env): OpenAIStructuredLlm {

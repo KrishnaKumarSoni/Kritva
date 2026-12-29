@@ -25,6 +25,7 @@ import { confirmMandate } from "./confirm.ts";
 import { canonicalJson } from "../record/events.ts";
 import { readiness, type Readiness } from "./revisions.ts";
 import { pickListingCode } from "./listing-code.ts";
+import { draftFromSheet, withSheetPrice, type DealSheet } from "./deal-sheet.ts";
 
 export interface LibraryInput {
   title: string;
@@ -40,11 +41,13 @@ export interface LibraryInput {
   subject?: string | null;
   /** The name Kritva gives for the principal. */
   principalName?: string | null;
+  /** The figures and terms as exact values, when the setup chat saved them. The draft is then built from these. */
+  deal?: DealSheet | null;
 }
 
 /** The same input, field by field. */
 export function sameLibraryInput(a: LibraryInput, b: LibraryInput): boolean {
-  return a.title === b.title && a.principalRole === b.principalRole && a.counterpartyRole === b.counterpartyRole && (a.principalSide ?? null) === (b.principalSide ?? null) && (a.subject || null) === (b.subject || null) && (a.principalName || null) === (b.principalName || null) && a.publicText === b.publicText && a.privateText === b.privateText;
+  return JSON.stringify(a.deal ?? null) === JSON.stringify(b.deal ?? null) && a.title === b.title && a.principalRole === b.principalRole && a.counterpartyRole === b.counterpartyRole && (a.principalSide ?? null) === (b.principalSide ?? null) && (a.subject || null) === (b.subject || null) && (a.principalName || null) === (b.principalName || null) && a.publicText === b.publicText && a.privateText === b.privateText;
 }
 
 /** One principal-authored edit to a draft record. */
@@ -488,6 +491,11 @@ export class MandateLibrary {
   }
 
   async #map(caseId: string, input: LibraryInput): Promise<LibraryResult<MandateDraft>> {
+    const { deal, principalSide: side } = input;
+    if (deal && side && deal.exceptions.length === 0) {
+      const checked = validateDraft(draftFromSheet(deal, { caseId, principalRole: input.principalRole, counterpartyRole: input.counterpartyRole, principalName: input.principalName ?? null, subject: input.subject ?? null, side, publicText: input.publicText, privateText: input.privateText }));
+      return checked.ok ? { ok: true, value: withPrincipalSide(checked.draft, side) } : { ok: false, code: "invalid_draft", message: "The details could not be turned into a draft.", errors: checked.errors };
+    }
     const principal = { id: "principal", role: input.principalRole, name: input.principalName || null, isPrincipal: true };
     const counterparty = { id: "counterparty", role: input.counterpartyRole, name: null, isPrincipal: false };
     const sources = [
@@ -496,7 +504,11 @@ export class MandateLibrary {
     ];
     const mapped = await mapToDraft({ caseId, parties: [principal, counterparty], sources }, { llm: this.#mappingLlm });
     if (!mapped.ok) return { ok: false, code: mapped.error.code, message: mappingMessage(mapped.error) };
-    return { ok: true, value: { ...withPrincipalSide(mapped.draft, input.principalSide ?? null), subject: input.subject || null } };
+    if (deal && side) {
+      const checked = validateDraft({ ...withSheetPrice(withoutEchoedPrice(mapped.draft), deal, side), subject: input.subject || null });
+      return checked.ok ? { ok: true, value: withPrincipalSide(checked.draft, side) } : { ok: false, code: "invalid_draft", message: "The details could not be turned into a draft.", errors: checked.errors };
+    }
+    return { ok: true, value: { ...withPrincipalSide(withoutEchoedPrice(mapped.draft), input.principalSide ?? null), subject: input.subject || null } };
   }
 }
 
@@ -553,6 +565,38 @@ export function withPrincipalSide(draft: MandateDraft, side: PrincipalSide | nul
   return { ...draft, principalSide: side, issues };
 }
 
+const ECHOED_PRICE = /\b(?:asking|asked|quoted?|listed|listing|current|existing|original|previous)\b/i;
+
+/**
+ * "They are asking <amount>" is what is known about the other side's price, not another thing to agree on.
+ * Mapped as a term of its own beside the price, it would be read back as part of the deal. It goes, and the
+ * figure stays as a fact, unless the principal set something on it themselves.
+ */
+export function withoutEchoedPrice(draft: MandateDraft): MandateDraft {
+  const principal = draft.parties.find((p) => p.isPrincipal)?.id;
+  const own = new Set([
+    ...[...draft.positions, ...draft.limits, ...draft.targets, ...draft.preferences].filter((r) => r.partyId === principal).map((r) => r.termId),
+    ...draft.permissions.flatMap((p) => p.termIds),
+    ...draft.conditions.map((c) => c.termId),
+  ]);
+  const money = draft.terms.filter((t) => t.valueType === "money");
+  const echoed = new Set(money.filter((t) => ECHOED_PRICE.test(t.name) && !own.has(t.id)).map((t) => t.id));
+  // The only price there is stays, whatever it is called: it is what they will quote.
+  if (echoed.size === 0 || echoed.size === money.length) return draft;
+  const kept = <T extends { termId: string }>(records: T[]) => records.filter((r) => !echoed.has(r.termId));
+  return {
+    ...draft,
+    terms: draft.terms.filter((t) => !echoed.has(t.id)),
+    facts: draft.facts.map((f) => (f.termId && echoed.has(f.termId) ? { ...f, termId: null } : f)),
+    goals: draft.goals.map((g) => ({ ...g, termIds: g.termIds.filter((id) => !echoed.has(id)) })),
+    positions: kept(draft.positions),
+    limits: kept(draft.limits),
+    targets: kept(draft.targets),
+    preferences: kept(draft.preferences),
+    issues: draft.issues.map((i) => ({ ...i, relatedIds: i.relatedIds.filter((id) => !echoed.has(id)) })),
+  };
+}
+
 /** What must be fixed (not just acknowledged) before a draft can be confirmed. */
 export function blockers(draft: MandateDraft): string[] {
   const out: string[] = [];
@@ -562,6 +606,9 @@ export function blockers(draft: MandateDraft): string[] {
   if (opening) out.push(opening);
   return out;
 }
+
+/** The intake agent writes this sentence when the principal wants the other side to name a price first. */
+const ASKS_THEIR_PRICE = /\bask them for their price\b/i;
 
 /**
  * How far the principal will go is known, but not where Kritva starts. Without an opening amount the other
@@ -575,6 +622,8 @@ function missingOpening(draft: MandateDraft): string | null {
   if (!side || !limited) return null;
   const opened = draft.positions.some((p) => p.partyId === principal?.id && p.value?.type === "money" && p.disclosure === "public" && p.conditionIds.length === 0);
   if (opened) return null;
+  // They chose to hear the other side's price first: Kritva asks for it and brings it back to them.
+  if (draft.sources.some((s) => s.disclosure === "private" && ASKS_THEIR_PRICE.test(s.text))) return null;
   return side === "pays"
     ? "Clarify the opening price: there is a highest price but no opening one. What price should Kritva offer first? The other side will hear it."
     : "Clarify the opening price: there is a lowest price but no asking one. What price should Kritva ask for? The other side will hear it.";
@@ -594,6 +643,7 @@ function clean(input: LibraryInput): LibraryResult<LibraryInput> {
     privateText: (input.privateText ?? "").trim(),
     subject: (input.subject ?? "").trim().slice(0, 200) || null,
     principalName: (input.principalName ?? "").trim().slice(0, 80) || null,
+    ...(input.deal ? { deal: input.deal } : {}),
   };
   if (!value.title) return { ok: false, code: "invalid_input", message: "Give the mandate a short name." };
   if (!value.principalRole || !value.counterpartyRole) return { ok: false, code: "invalid_input", message: "Say who you are and who you are negotiating with." };

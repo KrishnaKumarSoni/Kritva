@@ -1,6 +1,6 @@
 /** Intake: progress and the hand-off to mapping. */
 import { describe, expect, it } from "vitest";
-import { CHECKLIST_ITEMS, intakeProgress, readyAfter, type Checklist } from "../../src/intake/index.ts";
+import { CHECKLIST_ITEMS, intakeProgress, readyAfter, saidOnce, type Checklist } from "../../src/intake/index.ts";
 
 const all = (status: "known" | "assumed" | "missing"): Checklist => Object.fromEntries(CHECKLIST_ITEMS.map((i) => [i.id, status])) as Checklist;
 const fields = { title: "Selling my sofa", principalRole: "seller", counterpartyRole: "buyer", publicText: "Sofa, 15,000", privateText: "" };
@@ -25,5 +25,15 @@ describe("hand-off to mapping", () => {
     expect(readyAfter({ ready: false, reply: "Does it come with cushions?", fields, checklist: all("known") })).toBe(false);
     expect(readyAfter({ ready: false, reply: "Thanks.", fields, checklist: { ...all("known"), limit: "missing" } })).toBe(false);
     expect(readyAfter({ ready: false, reply: "Thanks.", fields: { ...fields, publicText: "" }, checklist: all("known") })).toBe(false);
+  });
+});
+
+describe("what the chat says and keeps", () => {
+  it("says a message once, even when the model sends it twice", () => {
+    expect(saidOnce("Which one is it?Which one is it?")).toBe("Which one is it?");
+    expect(saidOnce("Which one is it?\n\nWhich one is it?")).toBe("Which one is it?");
+    expect(saidOnce(" Which one is it? ")).toBe("Which one is it?");
+    expect(saidOnce("ok ok, which one?")).toBe("ok ok, which one?");
+    expect(saidOnce(undefined)).toBe("");
   });
 });

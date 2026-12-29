@@ -8,7 +8,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
-import { createAgentFromEnv, createIntakeAgentFromEnv, createMappingLlmFromEnv, createSpeechFromEnv, createTurnLlmFromEnv, IntakeService, SqliteIntakeStore, DealGroups, MandateLibrary, MandateRevisions, NegotiationEngine, NegotiationRecord, SqliteLibraryBackend, SqliteRecordBackend, type SqlSource } from "@kritva/core";
+import { createAgentFromEnv, createSpokenLlmFromEnv, createIntakeAgentFromEnv, createMappingLlmFromEnv, createSpeechFromEnv, createTurnLlmFromEnv, IntakeService, SqliteIntakeStore, DealGroups, MandateLibrary, MandateRevisions, NegotiationEngine, NegotiationRecord, SqliteLibraryBackend, SqliteRecordBackend, type SqlSource } from "@kritva/core";
 import { createApp, type RecordingStore } from "./app.ts";
 import { OpenAIRealtimeConnector, realtimeSettingsFromEnv } from "./realtime-voice.ts";
 import { outboundDialer, phoneFromEnv } from "./phone/routes.ts";
@@ -77,6 +77,8 @@ export function composeServer(host: ServerHost) {
     record,
     llm: createTurnLlmFromEnv(),
     ...createAgentFromEnv(),
+    // Phone calls: a short reading and words code has ready, so Kritva answers at once.
+    spoken: createSpokenLlmFromEnv(),
     locale,
     guidance: defaultGuidance,
     guidanceByCase,

@@ -119,7 +119,8 @@ export function checkReply(reply: string, ctx: CheckContext): ReplyViolation[] {
 
   for (const sentence of sentences) {
     for (const amount of findAmounts(sentence)) {
-      if (amount === plan.statedBudget && quotes(sentence)) continue;
+      // Their own budget, given back to them: "you said X", or "X is difficult, let's say Y" with our figure beside it.
+      if (amount === plan.statedBudget && (quotes(sentence) || (offered.length > 0 && findAmounts(sentence).some((other) => offered.includes(other))))) continue;
       // Repeating the counterparty's own number reveals nothing; any other private value does.
       if (view.privateAmounts.includes(amount) && !offered.includes(amount) && !ctx.counterpartyAmounts.includes(amount) && !citedAmounts.includes(amount) && !stated.includes(amount) && amount !== plan.referenceAmount) {
         violations.push({ rule: "private_amount", detail: "Mentions a private value that is not being offered." });
@@ -215,13 +216,32 @@ const SPOKEN_SCALES: Array<[RegExp, number]> = [
 ];
 const LATIN_SCALE = /^(?:k|thousand|lakhs?|lac|million|crore)(?![\p{L}\p{M}\p{N}])/iu;
 /** Hindi number words, for a figure said without digits. */
-const HINDI_NUMBERS: Record<string, number> = {
-  एक: 1, दो: 2, तीन: 3, चार: 4, पाँच: 5, पांच: 5, छह: 6, छः: 6, सात: 7, आठ: 8, नौ: 9, दस: 10,
-  ग्यारह: 11, बारह: 12, तेरह: 13, चौदह: 14, पंद्रह: 15, पन्द्रह: 15, सोलह: 16, सत्रह: 17, अठारह: 18, उन्नीस: 19, बीस: 20,
-  पच्चीस: 25, तीस: 30, पैंतीस: 35, चालीस: 40, पैंतालीस: 45, पचास: 50, साठ: 60, सत्तर: 70, अस्सी: 80, नब्बे: 90,
-};
+const HINDI_NUMBERS: Record<string, number> = Object.fromEntries(
+  // One to ninety-nine in order, with the spellings speech recognition writes for each.
+  [
+    "एक दो तीन चार पाँच,पांच छह,छः,छे,छै सात आठ नौ दस",
+    "ग्यारह बारह तेरह चौदह पंद्रह,पन्द्रह सोलह सत्रह अठारह,अट्ठारह उन्नीस बीस",
+    "इक्कीस बाईस,बाइस तेईस,तेइस चौबीस पच्चीस छब्बीस सत्ताईस,सत्ताइस अट्ठाईस,अट्ठाइस,अठाईस उनतीस,उन्तीस तीस",
+    "इकतीस,इकत्तीस बत्तीस तैंतीस,तेंतीस चौंतीस पैंतीस छत्तीस सैंतीस अड़तीस उनतालीस,उन्तालीस चालीस",
+    "इकतालीस बयालीस तैंतालीस,तेतालीस चौवालीस,चवालीस पैंतालीस छियालीस सैंतालीस अड़तालीस उनचास,उन्चास पचास",
+    "इक्यावन बावन तिरपन,तिरेपन चौवन पचपन छप्पन सत्तावन अट्ठावन,अठावन उनसठ साठ",
+    "इकसठ बासठ तिरसठ,तिरेसठ चौंसठ,चौसठ पैंसठ छियासठ सड़सठ अड़सठ उनहत्तर,उनत्तर सत्तर",
+    "इकहत्तर बहत्तर तिहत्तर चौहत्तर पचहत्तर,पिचहत्तर,पिछत्तर छिहत्तर सतहत्तर अठहत्तर उनासी,उन्यासी अस्सी",
+    "इक्यासी बयासी तिरासी चौरासी पचासी,पिचासी छियासी सत्तासी,सतासी अट्ठासी,अठासी नवासी नब्बे",
+    "इक्यानवे,इक्यानबे बानवे,बानबे तिरानवे,तिरानबे चौरानवे,चौरानबे पचानवे,पंचानवे,पचानबे,पंचानबे छियानवे,छियानबे सत्तानवे,सत्तानबे अट्ठानवे,अट्ठानबे,अठानवे निन्यानवे,निन्यानबे",
+  ].flatMap((row) => row.split(" ")).flatMap((spellings, i) => spellings.split(",").map((word) => [word.normalize("NFC"), i + 1])),
+);
 /** Halves and quarters: a value on its own ("डेढ़" = 1.5), or added to the number after it ("साढ़े 15" = 15.5). */
 const HINDI_FRACTIONS: Array<[RegExp, number]> = [[/^(?:डेढ़|डेढ़|dedh|dhed)$/iu, 1.5], [/^(?:ढाई|dhai)$/iu, 2.5], [/^(?:सवा|sawa)$/iu, 1.25]];
+/** Hundreds after a thousand or a lakh: "पाँच हज़ार पाँच सौ", "5 हज़ार 500". */
+const HUNDREDS_AFTER = /^\s+(?:([\p{L}\p{M}]+|\d)\s+सौ(?![\p{L}\p{M}])|(\d{3})(?![\d,.]))/u;
+function hundredsAfter(rest: string): number {
+  const said = HUNDREDS_AFTER.exec(rest);
+  if (!said || UNIT_AFTER.test(rest.slice(said[0].length))) return 0;
+  if (said[2]) return Number(said[2]);
+  const count = /^\d$/.test(said[1]!) ? Number(said[1]) : HINDI_NUMBERS[said[1]!.normalize("NFC")];
+  return count !== undefined && count < 10 ? count * 100 : 0;
+}
 const HINDI_ADDED: Array<[RegExp, number]> = [[/^(?:साढ़े|साढ़े|sadhe|saadhe)$/iu, 0.5], [/^(?:सवा|sawa)$/iu, 0.25], [/^(?:पौने|paune)$/iu, -0.25]];
 
 /** What makes the number before it a distance, size, weight or the like, never money. */
@@ -256,6 +276,31 @@ function scaleAt(rest: string): { factor: number; length: number } | null {
   return null;
 }
 
+/** A transcriber sometimes runs a number and its scale together ("सत्तरहज़ार"): they are two words. */
+function unglued(text: string): string {
+  return text.normalize("NFC").replace(/([\p{L}\p{M}]+?)(हज़ार|हजार|हज़ार|लाख|करोड़|सौ)(?![\p{L}\p{M}])/gu, (all, number: string, scale: string) => (HINDI_NUMBERS[number] !== undefined || HINDI_FRACTIONS.some(([pattern]) => pattern.test(number)) ? `${number} ${scale}` : all));
+}
+
+/** Numbers said with no scale after them ("74 में दे दो", "साढ़े चौहत्तर"), which may be short for thousands. Those with a unit are left out. */
+export function bareNumbers(text: string): number[] {
+  const sentence = plainDigits(unglued(text));
+  const words = [...sentence.matchAll(/\d+(?:\.\d+)?|[\p{L}\p{M}]+/gu)];
+  return words.flatMap((word, i) => {
+    const said = word[0].normalize("NFC");
+    const own = /^\d/.test(said) ? Number(said) : HINDI_NUMBERS[said];
+    const rest = sentence.slice(word.index + word[0].length);
+    if (own === undefined || !(own > 1) || scaleAt(rest) || UNIT_AFTER.test(rest)) return [];
+    const next = HINDI_NUMBERS[words[i + 1]?.[0].normalize("NFC") ?? ""];
+    if (own >= 20 && own % 10 === 0 && next !== undefined && next <= 9 && /^[\s-]+$/.test(sentence.slice(word.index + word[0].length, words[i + 1]!.index))) return [own + next];
+    return [own + (HINDI_ADDED.find(([pattern]) => pattern.test(words[i - 1]?.[0] ?? ""))?.[1] ?? 0)];
+  });
+}
+
+/** Whether any number is said at all, small ones too ("18 a kilo", "अठारह"), which findAmounts leaves out. */
+export function namesNumber(text: string): boolean {
+  return /\d/.test(plainDigits(text)) || [...text.matchAll(/[\p{L}\p{M}]+/gu)].some(([word]) => (HINDI_NUMBERS[word.normalize("NFC")] ?? 0) > 1) || text.toLowerCase().split(/[^a-z]+/).some((word) => (UNITS[word] ?? 0) > 1 || word in SCALES && word !== "k");
+}
+
 /**
  * Finds amounts of money written as digits ("19,000", "19k", "1.5 lakh", "15 हज़ार") or said as words
  * ("nineteen thousand five hundred", "डेढ़ लाख"). Small bare numbers are ignored, so "two concepts" is not
@@ -263,7 +308,7 @@ function scaleAt(rest: string): { factor: number; length: number } | null {
  */
 export function findAmounts(original: string): number[] {
   const found: number[] = [];
-  const sentence = plainDigits(original);
+  const sentence = plainDigits(unglued(original));
 
   const digitPattern = /(?<![\w.])(\d{1,3}(?:[,\s]\d{2,3})+|\d+(?:\.\d+)?)/g;
   for (const match of sentence.matchAll(digitPattern)) {
@@ -274,8 +319,10 @@ export function findAmounts(original: string): number[] {
     const before = sentence.slice(0, at);
     let value = Number(match[1]!.replace(/[,\s]/g, ""));
     if (!Number.isFinite(value)) continue;
+    // "० हज़ार" is what is left of a garbled word, never a price.
+    if (scale && value === 0) continue;
     const lead = before.trimEnd().split(/\s+/).at(-1) ?? "";
-    if (scale) value = (value + (HINDI_ADDED.find(([word]) => word.test(lead))?.[1] ?? 0)) * scale.factor;
+    if (scale) value = (value + (HINDI_ADDED.find(([word]) => word.test(lead))?.[1] ?? 0)) * scale.factor + hundredsAfter(rest.slice(scale.length));
     // A currency symbol or code just before the number marks it as money even when small.
     const after = rest.slice(scale?.length ?? 0);
     const hasCurrencyNearby = CURRENCY_BEFORE.test(before.slice(-5)) || CURRENCY_AFTER.test(after);
@@ -291,13 +338,17 @@ export function findAmounts(original: string): number[] {
   const spoken = [...sentence.matchAll(/[\p{L}\p{M}]+/gu)];
   spoken.forEach((word, i) => {
     const said = word[0].normalize("NFC");
-    const own = HINDI_NUMBERS[said] ?? HINDI_FRACTIONS.find(([pattern]) => pattern.test(said))?.[1];
-    if (own === undefined) return;
+    const one = HINDI_NUMBERS[said] ?? HINDI_FRACTIONS.find(([pattern]) => pattern.test(said))?.[1];
+    if (one === undefined) return;
+    // "सत्तर चार हज़ार" is seventy-four, the way people also say it.
+    const before = spoken[i - 1];
+    const tens = before && /^[\s-]+$/.test(sentence.slice(before.index + before[0].length, word.index)) ? HINDI_NUMBERS[before[0].normalize("NFC")] ?? 0 : 0;
+    const own = Number.isInteger(one) && one >= 1 && one <= 9 && tens >= 20 && tens % 10 === 0 ? tens + one : one;
     const scale = scaleAt(sentence.slice(word.index + word[0].length));
     if (!scale || !/^\s/.test(sentence.slice(word.index + word[0].length))) return;
     if (UNIT_AFTER.test(sentence.slice(word.index + word[0].length + scale.length))) return;
     const added = HINDI_NUMBERS[said] !== undefined ? HINDI_ADDED.find(([pattern]) => pattern.test(spoken[i - 1]?.[0] ?? ""))?.[1] ?? 0 : 0;
-    found.push(Math.round((own + added) * scale.factor));
+    found.push(Math.round((own + added) * scale.factor) + hundredsAfter(sentence.slice(word.index + word[0].length + scale.length)));
   });
 
   const words = sentence.toLowerCase().replace(/[^a-z\s-]/g, " ").split(/[\s-]+/).filter(Boolean);

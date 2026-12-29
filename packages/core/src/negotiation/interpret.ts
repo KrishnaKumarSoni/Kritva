@@ -9,7 +9,7 @@ import type { OfferTerm } from "../record/events.ts";
 import { Value } from "../schema/records.ts";
 import { includedBudgetCost } from "../counterparty/questions.ts";
 import { normalizeForQuoteMatch, quoteAppearsIn } from "../schema/quotes.ts";
-import { findAmounts } from "./reply-check.ts";
+import { findAmounts, namesNumber } from "./reply-check.ts";
 import { formatValue, numericValue, type MandateView } from "./mandate-view.ts";
 import type { Interpretation, PublicTermQuestion } from "./policy.ts";
 import type { StatedOffer } from "./state.ts";
@@ -300,7 +300,10 @@ function keepOwnCommitments(interpretation: Interpretation): void {
   });
 }
 
-const CONDITIONAL = /\b(?:if|as long as|so long as|provided(?: that)?|only when|agar)\b|अगर|यदि|बशर्ते|जब तक|இருந்தா|అయితే|ಇದ್ದರೆ|ആണെങ്കിൽ|যদি|जर /iu;
+/** "Call me if you need the papers" offers help; nothing hangs on it. */
+const OFFERS_HELP = /\bif you (?:need|want|have|like|wish|get)\b|\b(?:call|tell|message|ping|text|ask) me\b.*\bif\b|(?:चाहिए|ज़रूरत|जरूरत)[^।?!]*तो[^।?!]*(?:बता|call|फ़ोन|फोन|बोल)/iu;
+
+export const CONDITIONAL = /\b(?:if|as long as|so long as|provided(?: that)?|only when|agar)\b|अगर|यदि|बशर्ते|जब तक|இருந்தா|అయితే|ಇದ್ದರೆ|ആണെങ്കിൽ|যদি|जर /iu;
 
 /**
  * "Yes, if the <extra> is there": a yes that hangs on something is easily read as a plain yes with a remark
@@ -310,7 +313,7 @@ function keepConditionsOfYes(message: string, interpretation: Interpretation): v
   if (!interpretation.acceptsStatedTerms || interpretation.newTerms.length > 0 || (interpretation.offerConditions?.length ?? 0) > 0) return;
   const hanging = message.split(/(?<=[.!?।])\s+/).filter((sentence) => CONDITIONAL.test(sentence));
   const quotes = (interpretation.notes ?? [])
-    .filter((note) => ["constraint", "preference", "need"].includes(note.kind) && findAmounts(note.quote).length === 0 && !ONLY_ASKS_AGREEMENT.test(note.quote.trim()))
+    .filter((note) => ["constraint", "preference", "need"].includes(note.kind) && findAmounts(note.quote).length === 0 && !ONLY_ASKS_AGREEMENT.test(note.quote.trim()) && !OFFERS_HELP.test(note.quote))
     .map((note) => note.quote.trim())
     .filter((quote, i, all) => all.indexOf(quote) === i && hanging.some((sentence) => quoteAppearsIn(sentence, quote)));
   if (quotes.length > 0) interpretation.offerConditions = quotes.slice(0, 5);
@@ -605,11 +608,11 @@ function groundTurn(view: MandateView, interpretation: Interpretation, message: 
     interpretation.publicTermQuestions = interpretation.publicTermQuestions?.filter((question) => question.termId !== term.termId);
   }
   // A question that names no amount ("for how much?") asks for a value; it cannot propose one.
-  if (view.negotiable && /\?\s*$/.test(words) && findAmounts(message).length === 0) {
+  if (view.negotiable && /\?\s*$/.test(words) && findAmounts(message).length === 0 && !namesNumber(message)) {
     interpretation.offerTerms = interpretation.offerTerms.filter((t) => t.termId !== view.negotiable!.termId);
   }
   // A question that asks for a value or detail ("for how much?") is never an acceptance of the stated terms.
-  if (interpretation.acceptsStatedTerms && /\?\s*$/.test(words) && !/\b(?:yes|yeah|yep|ok|okay|sure|deal|done|confirm(?:ed)?|agree[ds]?|accept(?:ed)?|works|fine|go with|take it)\b/.test(words)) {
+  if (interpretation.acceptsStatedTerms && /\?\s*$/.test(words) && !/\b(?:yes|yeah|yep|ok|okay|sure|deal|done|confirm(?:ed)?|agree[ds]?|accept(?:ed)?|works|fine|go with|take it)\b|हाँ|हां|ठीक|मंज़ूर|मंजूर|पक्क|चलेगा|हो जाएगा/.test(words)) {
     interpretation.acceptsStatedTerms = false;
   }
   // A value question asks whether the terms are worth it; an acceptance or an offer is not one.

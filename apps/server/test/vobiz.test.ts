@@ -42,6 +42,7 @@ function fakes() {
     append: async (_s: string, e: Omit<Ev, "seq">) => ({ ok: true, event: put(e) }),
   };
   const engine = {
+    prepareReply: async () => undefined,
     greet: async () => ({ ok: true, reply: { messageId: say("नमस्ते, मैं Kritva हूँ।", "greet").id } }),
     handleCounterpartyMessage: async (input: { text: string; language?: string | null }) => {
       turns.push({ text: input.text, language: input.language });
@@ -376,7 +377,7 @@ describe("What real calls broke on (StreamCall)", () => {
     await t.speak(800, false);
     await until(() => t.f.turns.length === 1);
     // 180 ms of speech, the pause it was heard in, and the quarter second before it.
-    expect(lengths[0]).toBeGreaterThanOrEqual(180 + 240 + 200);
+    expect(lengths[0]).toBeGreaterThanOrEqual(180 + 140 + 200);
     await t.c.end("server");
   });
 

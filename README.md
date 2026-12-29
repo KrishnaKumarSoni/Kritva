@@ -94,7 +94,7 @@ KRITVA_TURN_MODEL=gpt-6-luna
 KRITVA_TURN_REASONING_EFFORT=none
 KRITVA_LOCALE=en-IN
 # Mandate intake agent (the setup chat on the Mandates page)
-KRITVA_INTAKE_MODEL=gpt-5.4-mini
+KRITVA_INTAKE_MODEL=gpt-6.1-sol
 KRITVA_INTAKE_REASONING_EFFORT=low
 # Mapping the intake brief; mid-negotiation changes keep KRITVA_MAPPING_REASONING_EFFORT
 KRITVA_INTAKE_MAPPING_REASONING_EFFORT=low

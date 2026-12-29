@@ -18,7 +18,7 @@ export interface ClaimViolation {
 }
 
 const LIMIT_IDENTIFIED = [
-  /\b(the |my |our |his |her |their |\w+'?s )?(absolute |bare )?(minimum|floor|bottom[- ]line|rock[- ]bottom|reserve price)\b/i,
+  /\b(the |my |our |his |her |their |\w+'?s )?(absolute |bare )?(minimum|(?<!\b(?:ground|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|top|upper|lower|which|what|same|each|every|any|\d+(?:st|nd|rd|th)?)[- ])floor(?! (?:area|plan|space|lamp|tiles?|mat)\b)|bottom[- ]line|rock[- ]bottom|reserve price)\b/i,
   /\blowest (price )?(the \w+|they|he|she|we|i) (can|will|would) (go|accept|take|do)\b/i,
   /\b(can'?t|cannot|won'?t|will not|unable to) go (any )?(lower|below|under)\b/i,
   /\b(below|under) (that|this|it),? (the \w+|they|he|she|we|i) (can'?t|cannot|won'?t)\b/i,

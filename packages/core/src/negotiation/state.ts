@@ -181,7 +181,9 @@ export interface FollowUpState {
 
 /** The principal's approval of these exact terms under the mandate revision in force, if any. */
 export function approvedFor(state: NegotiationState, termsHash: string): NegotiationState["approvals"][number] | null {
-  return state.approvals.findLast((a) => a.decision === "approved" && a.termsHash === termsHash && a.mandateRevision === state.mandateRevision) ?? null;
+  const yes = state.approvals.filter((a) => a.decision === "approved" && a.termsHash === termsHash && a.mandateRevision === state.mandateRevision);
+  // An exception they allowed for these terms still stands when they later say yes to the same terms again.
+  return yes.findLast((a) => a.purpose === "exception") ?? yes.at(-1) ?? null;
 }
 
 /**
@@ -204,11 +206,20 @@ export function fitsNow(state: NegotiationState, offerId: string, termsHash: str
   return Boolean(c && c.result === "fits" && c.mandateRevision === state.mandateRevision && c.termsHash === termsHash);
 }
 
+/** Words that add nothing to what is asked for. */
+const FILLER = /^(?:the|and|for|are|was|can|you|but|get|too|let|its|जो|रहे|हैं|आए|तभी|अगर|वो|if|that|this|with|also|then|will|would|should|must|have|been|being|there|they|please|okay|yes|only|just|when|और|भी|होना|होनी|होने|चाहिए|रहेगा|रहेगी|जाए|जाएगा|आएगा|मिलेगा|included?|includes|shamil|शामिल|done)$/iu;
+
 /** Whether a request is one the principal already said yes to, though named a little differently. */
 export function coveredBy(name: string, agreed: string[]): boolean {
-  const words = (text: string) => normalizeForQuoteMatch(text).split(/[^\p{L}\p{M}\p{N}]+/u).filter((w) => w.length >= 4);
-  const wanted = words(name);
-  return agreed.some((other) => other === name || (wanted.length > 0 && wanted.every((w) => words(other).includes(w))) || (words(other).length > 0 && words(other).every((w) => wanted.includes(w))));
+  const words = (text: string) => normalizeForQuoteMatch(text).split(/[^\p{L}\p{M}\p{N}]+/u).filter((w) => w.length >= 3);
+  const wanted = words(name).filter((w) => !FILLER.test(w));
+  if (agreed.includes(name)) return true;
+  if (wanted.length === 0) return false;
+  // Two things they had asked for, now said in one breath, are still those two. Anything named beyond them is new.
+  const all = new Set(agreed.flatMap(words));
+  const figures = (text: string): string[] => [...normalizeForQuoteMatch(text).matchAll(/\p{N}+/gu)].map((m) => m[0]);
+  if (!figures(name).every((f) => agreed.some((other) => figures(other).includes(f)))) return false;
+  return wanted.every((w) => all.has(w));
 }
 
 export function projectState(ctx: SessionContext): NegotiationState {
@@ -277,7 +288,11 @@ export function projectState(ctx: SessionContext): NegotiationState {
     if (e.type === "offer_proposed" && blocked.has(e.id)) continue;
     if (e.type === "message" && followUp.decision && (e.payload as PayloadOf<"message">).direction === "outbound") followUp.followedUp = true;
     if (e.type === "message" && (e.payload as PayloadOf<"message">).direction === "inbound") {
-      for (const a of findAmounts((e.payload as PayloadOf<"message">).text)) counterpartySaidAmounts.add(a);
+      // In the order last said: a figure they come back to is the latest one again.
+      for (const a of findAmounts((e.payload as PayloadOf<"message">).text)) {
+        counterpartySaidAmounts.delete(a);
+        counterpartySaidAmounts.add(a);
+      }
       leftWithPrincipal = null;
       said.push((e.payload as PayloadOf<"message">).text);
       if (e.channel === "text") wrote = true;
@@ -449,6 +464,9 @@ export function projectState(ctx: SessionContext): NegotiationState {
   }
   // Final terms are pending only while they are the latest thing the agent proposed.
   if (pendingFinal && lastProposed && pendingFinal.offerId !== lastProposed.offerId) pendingFinal = null;
+  // Told that the principal approved, they heard those terms in full, whatever the offer was when it was first made: their yes is to them.
+  const decided = followUp.decision;
+  if (!pendingFinal && lastProposed?.communicated && followUp.followedUp && decided?.decision === "approved" && decided.offerId === lastProposed.offerId) pendingFinal = lastProposed;
 
   let outcome: Outcome = { kind: "in_progress", terms: null, termsHash: null, agreementId: null, approvalRequestId: null };
   if (agreement) {

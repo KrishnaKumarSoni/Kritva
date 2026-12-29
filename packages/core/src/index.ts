@@ -39,12 +39,13 @@ export { readMandate, formatValue, orderTerms, type MandateView, type Negotiable
 export { checkReply, findAmounts, type ReplyViolation } from "./negotiation/reply-check.ts";
 export { CONVERSATION_GUIDE, CONVERSATION_MISTAKES, CONVERSATION_TONE, DEFAULT_LANGUAGE, guideSection } from "./negotiation/conversation-guide.ts";
 export { decide, type Plan, type Interpretation } from "./negotiation/policy.ts";
-export { createAgentFromEnv, createTurnLlmFromEnv, DEFAULT_TURN_MODEL } from "./llm/config.ts";
+export { createAgentFromEnv, createSpokenLlmFromEnv, createTurnLlmFromEnv, DEFAULT_TURN_MODEL } from "./llm/config.ts";
 export { AGENT_INSTRUCTIONS, READ_MESSAGE_DESCRIPTION, SEND_REPLY_DESCRIPTION, StructuredLlmAgentModel } from "./agent/negotiator.ts";
 export { buildDealSpace, termEntry, type DealSpace, type TermEntry, type TermKind, type RuleRef, type ConditionRef, type FactEntry } from "./dealspace/catalog.ts";
 export { checkProposal, applicableLimit, sameValue, type DealCheck, type Finding, type CheckResult } from "./dealspace/check.ts";
 export { fitsNow } from "./negotiation/state.ts";
 export { readAuthority, type Authority, type Mode } from "./governance/authority.ts";
+export { typedHindi } from "./negotiation/compose.ts";
 export { gateTerms, gateWording, type GateResult, type GateDecision } from "./governance/gate.ts";
 export { checkClaims } from "./governance/claims.ts";
 export { MandateRevisions, readiness, type DraftView, type Readiness } from "./mandate/revisions.ts";
@@ -60,6 +61,7 @@ export { negotiationInsights, type NegotiationInsights } from "./strategy/insigh
 export { projectCommitments, noAgreementSummary, type CommitmentsModel, type OfferRecord, type OfferStatus, type SessionOutcome, type Obligation } from "./commitments/model.ts";
 export { promptVersions } from "./llm/prompt-versions.ts";
 export { dammCheckDigit, isListingCode, listingCodeDigits, listingCodeFor, pickListingCode } from "./mandate/listing-code.ts";
+export { EMPTY_SHEET, draftFromSheet, sheetGaps, sheetProblem, sheetTexts, type DealSheet, type SheetTerm } from "./mandate/deal-sheet.ts";
 export { MandateLibrary, SqliteLibraryBackend, blockers, principalSideOf, sameLibraryInput, type LibraryBackend, type LibraryDetail, type LibraryInput, type LibraryVersion, type Correction, type VersionStatus, type LifecycleAction, type MandateState, type CounterpartyEntry } from "./mandate/library.ts";
 export * from "./intake/index.ts";
 export { OpenAISpeech, createSpeechFromEnv, type SpeechProvider } from "./voice/speech.ts";

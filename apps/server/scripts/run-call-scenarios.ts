@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createAgentFromEnv, createIntakeAgentFromEnv, createMappingLlmFromEnv, createTurnLlmFromEnv, findAmounts, IntakeService, MandateLibrary, NegotiationEngine, NegotiationRecord, newEventId, SqliteIntakeStore, SqliteLibraryBackend, SqliteRecordBackend, type PayloadOf } from "@kritva/core";
 import { loadDefaultGuidance } from "../src/main-helpers.ts";
-import { heardLanguage, isGreetingOnly, scriptLanguage } from "../src/realtime-voice.ts";
+import { heardLanguage, isGreetingOnly, spokenLanguage } from "../src/realtime-voice.ts";
 
 interface Deal {
   name: string;
@@ -105,7 +105,7 @@ async function run(deal: Deal) {
     if (!said.text.trim()) break;
     talk.push({ who: "You", text: said.text });
     lines.push(`- **Them:** ${said.text}`);
-    if (scriptLanguage(said.text) !== "en") indian = true;
+    if (spokenLanguage(said.text) !== "en") indian = true;
     if (!isGreetingOnly(said.text)) language = heardLanguage(said.text, language, indian);
     const at = Date.now();
     const r = await engine.handleCounterpartyMessage({ sessionId, text: said.text, channel: "voice", language, contactNumber: "919800000000" });

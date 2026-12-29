@@ -528,6 +528,27 @@ describe("A quote that comes with a question", () => {
   });
 });
 
+describe("Asking for their price first, with a private limit set", () => {
+  const withLimit = () => buildMandate({
+    instructions: "You can negotiate the price, within ₹24,000. Ask them for their price and check with me before agreeing to anything. Ask me before accepting any offer.",
+    build: (d) => {
+      Object.assign(d, { principalSide: "pays", subject: "a laptop for college" });
+      d.positions = d.positions.filter((p) => p.termId !== "term_price");
+      d.limits.push({ id: "limit_price", status: "stated", disclosure: "private", sourceRefs: [{ sourceId: "instructions", quote: "within ₹24,000" }], partyId: "seller", termId: "term_price", kind: "maximum", value: { type: "money", amount: 24_000, currency: "INR" }, conditionIds: [], exception: "unspecified" } as never);
+    },
+  });
+  for (const quote of [22_000, 30_000]) {
+    it(`a quote of ${quote}: never agreed alone, and the limit never said`, async () => {
+      const { say, state } = await setup(withLimit(), { called: true });
+      const first = await say("Yes, we have some.", {});
+      const second = await say(`₹${quote.toLocaleString("en-IN")}.`, offer(quote));
+      const third = await say("That's my best price.", { pressure: "final_offer" });
+      for (const turn of [first, second, third]) expect(turn.reply?.text ?? "").not.toMatch(/24,?000/);
+      expect((await state()).status).not.toBe("agreed");
+    });
+  }
+});
+
 describe("Readings the simulated calls got wrong", () => {
   it("asking what a value is never proposes one: no term becomes \"exactly what to cover\"", async () => {
     const { say, state } = await setup(deal("pays", 24_000), { called: true });

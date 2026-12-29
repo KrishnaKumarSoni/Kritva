@@ -40,12 +40,18 @@ export function subjectInSentence(subject: string): string {
   return ordinary ? subject.charAt(0).toLowerCase() + subject.slice(1) : subject;
 }
 
-export function speakTerms(view: MandateView, terms: OfferTerm[], locale: string, english = true): string {
+/** What one amount covers, from the term's name: "price per kilo" is said as "<amount> per kilo". */
+export function unitOf(name: string): string {
+  return / per [^,;.]{1,30}$/i.exec(name)?.[0] ?? "";
+}
+
+export function speakTerms(view: MandateView, terms: OfferTerm[], locale: string, english = true, hindi = false): string {
   const parts = orderTerms(view, terms).map((t) => {
     const name = view.terms.get(t.termId)?.name ?? t.termId;
-    if (t.value.type === "money") return formatValue(t.value, locale);
-    if (t.value.type === "boolean") return t.value.value ? name : `no ${name}`;
-    return `${name} ${formatValue(t.value, locale)}`;
+    if (t.value.type === "money") return `${formatValue(t.value, locale)}${unitOf(name)}`;
+    if (t.value.type === "boolean") return t.value.value ? name : hindi ? `${name} नहीं` : `no ${name}`;
+    // "1 tonnes" is written so in the terms, and never said.
+    return `${name} ${formatValue(t.value, locale).replace(/^1 (\p{L}{2,}[^s\s])s$/u, "1 $1")}`;
   });
   // Inside a sentence of another language, commas join the terms: no English glue.
   if (!english) return parts.join(", ");

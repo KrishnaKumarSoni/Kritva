@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { principalSideOf, withPrincipalSide } from "../../src/mandate/library.ts";
+import { blockers, principalSideOf, withoutEchoedPrice, withPrincipalSide } from "../../src/mandate/library.ts";
 import { readMandate } from "../../src/negotiation/mandate-view.ts";
 
 /**
@@ -65,6 +65,14 @@ describe("The principal's side is read from the price, not from other terms", ()
     expect(checked.issues[0]!.message).toMatch(/paying, or being paid/);
   });
 
+  it("a limit with no opening price stops it going live, unless they asked to hear the other side's price first", () => {
+    const m = chairs();
+    m.positions = m.positions.filter((p: { termId: string }) => p.termId !== "term_t_price_per_chair");
+    expect(blockers(draft(m)).some((b) => b.startsWith("Clarify the opening price"))).toBe(true);
+    m.sources.find((x: { disclosure: string }) => x.disclosure === "private").text += " Ask them for their price and check with me before agreeing to anything.";
+    expect(blockers(draft(m)).some((b) => b.startsWith("Clarify the opening price"))).toBe(false);
+  });
+
   it("an opening price inside or at the limit asks nothing", () => {
     for (const amount of [6000, 7500]) {
       const m = chairs();
@@ -75,5 +83,27 @@ describe("The principal's side is read from the price, not from other terms", ()
 
   it("with no stated side, the price maximum says paying even when a warranty minimum comes first", () => {
     expect(principalSideOf(chairs({ side: null, warrantyMinimum: true }))).toBe("pays");
+  });
+});
+
+describe("The other side's own figure is never a second price", () => {
+  const withAsking = (extra: (m: ReturnType<typeof chairs>) => void = () => undefined) => {
+    const m = chairs();
+    m.terms.push({ id: "term_t_asking", status: "stated", disclosure: "public", sourceRefs: ref("40 ergonomic office chairs"), name: "asking price", description: "What they ask.", valueType: "money", unit: null, currency: "INR" });
+    m.facts.push({ id: "fact_asking", status: "stated", disclosure: "private", sourceRefs: ref("40 ergonomic office chairs"), text: "They ask 8,500.", partyId: null, termId: "term_t_asking", value: { type: "money", amount: 8500, currency: "INR" } });
+    extra(m);
+    return { ...m, targets: m.targets ?? [], preferences: m.preferences ?? [] } as never;
+  };
+  it("it leaves the terms and stays as a fact", () => {
+    const d = withoutEchoedPrice(withAsking());
+    expect(d.terms.map((t) => t.id)).not.toContain("term_t_asking");
+    expect(d.terms.map((t) => t.id)).toContain("term_t_price_per_chair");
+    expect(d.facts.find((f) => f.id === "fact_asking")).toMatchObject({ termId: null, value: { amount: 8500 } });
+  });
+  it("a price the principal set, or the only price there is, stays", () => {
+    const set = withoutEchoedPrice(withAsking((m) => m.limits.push({ ...m.limits.find((l: { id: string }) => l.id === "limit_l_price_max"), id: "limit_own", termId: "term_t_asking" })));
+    expect(set.terms.map((t) => t.id)).toContain("term_t_asking");
+    const only = withoutEchoedPrice(withAsking((m) => { m.terms = m.terms.filter((t: { valueType: string; id: string }) => t.valueType !== "money" || t.id === "term_t_asking"); }));
+    expect(only.terms.map((t) => t.id)).toContain("term_t_asking");
   });
 });

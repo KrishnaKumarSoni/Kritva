@@ -108,8 +108,21 @@ export class IntakeService {
     this.#apply(next, out.fields, out.checklist);
     this.#takeCounterparties(next, out.counterparties ?? []);
     next.readyToPrepare = readyAfter(out);
+    next.secondLook = out.secondLook ?? null;
     next.messages.push(message("assistant", out.reply, this.#now().toISOString()));
     next.updatedAt = this.#now().toISOString();
+    // A brief held as exact values becomes a draft at once, so the card comes with the reply itself. Only a
+    // rule that holds on a condition still needs the mapper, which takes a while: that is prepared separately.
+    if (next.readyToPrepare && next.fields.deal && next.fields.deal.exceptions.length === 0) {
+      const saved = next.mandateId ? await this.#library.remap(next.mandateId, next.fields) : await this.#library.create(next.fields);
+      if (saved.ok && saved.value.latest?.blockers.length === 0) {
+        next.mandateId = saved.value.mandateId;
+        next.preparedFields = { ...next.fields };
+        this.#takeCounterparties(next, []);
+        next.readyToPrepare = false;
+        next.messages.at(-1)!.card = readyCard(saved.value, saved.value.active ? "update" : "new");
+      }
+    }
     this.#store.save(next);
     return { ok: true, value: next };
   }
@@ -217,6 +230,7 @@ export class IntakeService {
     const detail = c.mandateId ? this.#library.get(c.mandateId) : null;
     return {
       mandate: detail ? { state: detail.state, live_revision: detail.active?.revision ?? null, changing_a_live_mandate: Boolean(detail.active) } : "new, nothing saved yet",
+      today: this.#now().toDateString(),
       default_currency: this.#defaultCurrency ?? "none: ask which currency if they give a bare amount",
       counterparties_on_list: this.counterpartiesOf(c).map((p) => ({ name: p.name, has_phone: Boolean(p.phone) })),
       counterparty_cap: this.#counterpartyCap,

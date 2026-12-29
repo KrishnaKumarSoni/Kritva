@@ -17,6 +17,7 @@ import { applicableTarget, assessPackage, type Assessment } from "../strategy/as
 import type { AllowanceLedger } from "../strategy/allowance.ts";
 import { MINIMAL_GUIDANCE, type StrategyGuidance } from "../strategy/guidance.ts";
 import { coveredBy, approvedFor, clearedNow, LEFT_WITH_PRINCIPAL, publicDealTerms, type NegotiationState, type StatedOffer } from "./state.ts";
+import { CONDITIONAL } from "./interpret.ts";
 
 export type PublicTermQuestion = { termId: string; basis: "current" | "opening" };
 
@@ -181,6 +182,8 @@ export interface Plan {
   toCheck?: string[];
   /** Uncovered things they asked for along with a yes: the principal decides on these with the terms. */
   openRequests?: string[];
+  /** They added something of their own to the price: read back with the terms, it is said to go to the principal too. */
+  alongside?: boolean;
   /** Uncovered things the principal said yes to when approving. */
   alsoAgreed?: string[];
   /** What they asked for that the principal's counter leaves out: said with the counter, so a yes to it is an informed one. */
@@ -244,7 +247,9 @@ function commitmentProbe(state: NegotiationState, context: StrategyContext): Pla
  * whether it may be sent, and nothing here grants authority.
  */
 export function decide(state: NegotiationState, reading: Interpretation, deal: DealInput, context: StrategyContext = DEFAULT_CONTEXT): Plan {
-  return withTheirTerms(chooseMove(state, restatesFinal(state, reading) ? { ...reading, acceptsStatedTerms: true } : reading, deal, context), state);
+  const plan = withTheirTerms(chooseMove(state, restatesFinal(state, reading) ? { ...reading, acceptsStatedTerms: true } : reading, deal, context), state);
+  // They have said goodbye: what goes to the principal goes without another question.
+  return reading.saysGoodbye && plan.asksPrincipal && plan.action === "request_approval" && state.onlyByPhone ? { ...plan, leaving: true } : plan;
 }
 
 /** "<amount> then, confirmed": naming exactly the values of the complete terms just put to them is a yes to them. */
@@ -284,7 +289,8 @@ function insistedTerms(state: NegotiationState, locale: string): string[] {
 /** Complete terms that include such values are the principal's to decide before anyone is asked to confirm them. */
 function withTheirTerms(plan: Plan, state: NegotiationState): Plan {
   // While the price is still open, a value of theirs that will go to the principal with the final terms needs no "I'll ask" now.
-  if (plan.move === "counter" && plan.unresolved.length > 0) {
+  // On a call it was asked out loud, and silence about it sounds like not listening.
+  if (plan.move === "counter" && plan.unresolved.length > 0 && !state.onlyByPhone) {
     const later = new Set(theirOpenTerms(state).map((t) => state.space.terms.find((x) => x.termId === t.termId)?.name));
     return { ...plan, unresolved: plan.unresolved.filter((name) => !later.has(name)) };
   }
@@ -358,7 +364,8 @@ function chooseMove(state: NegotiationState, interp: Interpretation, deal: DealI
 
   // The counterparty declines to continue: end without agreement, and say so plainly. A final offer
   // that still puts terms on the table is an offer, not a withdrawal.
-  if (interp.endsNegotiation && !(!tentative && interp.offerTerms.length > 0 && interp.pressure === "final_offer")) {
+  // Said with a goodbye, or after the same answer twice already, it is over: pressing on is only rude.
+  if (interp.endsNegotiation && (!(!tentative && interp.offerTerms.length > 0 && interp.pressure === "final_offer") || (state.onlyByPhone && (interp.saysGoodbye || state.offersSinceAsk >= 2)))) {
     return endWith(plan, "counterparty", "The counterparty declined to continue.", unresolvedTerms(state, deal), null);
   }
   if (interp.cannotTalkNow && !interp.acceptsStatedTerms && interp.offerTerms.length === 0) {
@@ -368,6 +375,12 @@ function chooseMove(state: NegotiationState, interp: Interpretation, deal: DealI
   const waitsForPrincipal = state.openRequests.length > 0 || state.offerConditions.length > 0 || state.openQuestions.length > 0 || interp.newTerms.length > 0;
   if (interp.isConsidering && !(interp.checkAndReturn && waitsForPrincipal) && !interp.saysGoodbye && !interp.acceptsStatedTerms && interp.offerTerms.length === 0 && plan.questions.length === 0 && !interp.publicTermQuestions?.length) {
     return { ...plan, action: "wait", acknowledge: "Take your time. Let me know if you'd like to continue.", decision: { kind: "hold", reason: "The counterparty asked for time to consider." } };
+  }
+
+  // "I can consider <our price>, but I must check my side first": our price is theirs to think about, and a yes is not to be asked for yet.
+  const ours = interp.offerTerms.length === 1 && n && interp.offerTerms[0]!.termId === n.termId && "amount" in interp.offerTerms[0]!.value && interp.offerTerms[0]!.value.amount === state.currentAsk;
+  if (state.onlyByPhone && interp.isConsidering && ours && !interp.checkAndReturn && !interp.saysGoodbye && !interp.acceptsStatedTerms && plan.questions.length === 0 && !interp.publicTermQuestions?.length && (interp.offerConditions?.length ?? 0) === 0) {
+    return { ...plan, action: "wait", acknowledge: "Take your time. Let me know if you'd like to continue.", decision: { kind: "hold", reason: "They will think about our price before they say yes." } };
   }
 
   // When the counterparty accepts, values that merely repeat the stated terms are not changes.
@@ -489,7 +502,11 @@ function chooseMove(state: NegotiationState, interp: Interpretation, deal: DealI
 
   // A condition the counterparty attached that the terms cannot express: settle it before committing.
   // (Term-level problems — a declined, unresolved or unclear term — are handled below and take precedence.)
-  if ((interp.offerConditions ?? []).length > 0 && n && state.currentAsk !== null && plan.declined.length === 0 && plan.unresolved.length === 0 && plan.clarify.length === 0) {
+  // Asked about once; after that the talk about the price goes on, and the condition goes to the principal with the terms.
+  const askedCondition = context.counterparty?.questions.some((q) => q.issueKey.startsWith("strategy:conditional:") && q.status !== "open") === true;
+  // "Fine at your price, but parts are extra" is told, not left open: it goes to the principal with the terms, with nothing to ask first.
+  const added = state.onlyByPhone && view.acceptRequiresApproval && ours === true && !interp.isConsidering && !(interp.offerConditions ?? []).some((c) => CONDITIONAL.test(c));
+  if ((interp.offerConditions ?? []).length > 0 && !added && !(askedCondition && amount !== null) && n && state.currentAsk !== null && plan.declined.length === 0 && plan.unresolved.length === 0 && plan.clarify.length === 0) {
     const ask = context.freshQuestions.find((q) => q.kind === "conditional" || q.kind === "authority");
     const condition = interp.offerConditions![0]!;
     return {
@@ -541,6 +558,12 @@ function chooseMove(state: NegotiationState, interp: Interpretation, deal: DealI
     // Pressure: a stated final offer is evaluated, never pushed back on.
     const finalOffer = interp.pressure === "final_offer";
 
+    // Both have said their figure again and again: on a call, take theirs to the principal instead of repeating ours.
+    if (state.onlyByPhone && !atLeast(amount, limit) && state.offersSinceAsk >= 3 && !interp.saysGoodbye) {
+      const figure = `${n.name} ${formatValue(numericValue(n, amount), context.locale ?? "en-IN")}`;
+      return checkWithPrincipal({ ...plan, toCheck: [figure] }, [figure, ...uncovered], true);
+    }
+
     // A new non-price obstacle: understand it before conceding on price.
     const obstacle = context.freshQuestions.find((x) => ["budget_scope", "obstacle", "authority"].includes(x.kind));
     if (g.askBeforeConceding && obstacle && !finalOffer) {
@@ -587,21 +610,38 @@ function chooseMove(state: NegotiationState, interp: Interpretation, deal: DealI
       return next.value === ask ? holdAt(plan, view, ask, keep, "No permitted step fits; the offer stays where it is.") : counterAt(plan, view, next.value, keep, `Offer is outside the limit; counter without revealing it.${declineReason}`, next.tactic);
     }
 
+    // A price that came with a value we cannot take is not a price for our terms: close at the one they gave for
+    // ours, or ask for it, but never read theirs back with our value beside it.
+    const closeAtTheirs: typeof finalAt = (p, v, at, extra, why) => {
+      if (p.declined.length === 0) return finalAt(p, v, at, extra, why);
+      const ours = packageKey(view.defaultPackage.filter((t) => t.termId !== n.termId));
+      const given = context.counterparty?.offers.findLast((o) => o.packageKey === ours && o.amount !== null && atLeast(o.amount, limit));
+      if (given) return finalAt(p, v, given.amount!, extra, `They gave this price for the terms the mandate needs.${declineReason}`);
+      const names = p.declined.map((d) => nameOf(d.termId)).join(" and ");
+      const key = `strategy:price_with:${p.declined.map((d) => d.termId).join(",")}`;
+      if (asked(context, key)) return holdAt(p, v, ask, extra, `Their price is for other terms; the offer stays where it is.${declineReason}`);
+      return { ...p, action: "decline", strategyQuestion: { key, kind: "terms_probe", text: `What price would work with the ${names} we need?`, purpose: "Their price was for a different value of this term. Find out their price with the value the person you represent needs." }, decision: { kind: "decline_request", reason: "Their price depends on a term that cannot change: ask for the price with it." } };
+    };
+
     // Inside the limit but below the closing point. A figure that hangs on something the mandate does not
     // cover can be bargained over, but never read back as the deal without it: that part is the principal's.
-    if (uncovered.length > 0 && (!countersLeft || finalOffer || repeated || state.countersMade >= 2 || Math.abs(ask - amount) <= q)) return checkWithPrincipal(plan, uncovered, false);
+    if (uncovered.length > 0 && (!countersLeft || finalOffer || repeated || state.countersMade >= 2 || Math.abs(ask - amount) <= q)) {
+      // Their price came with that request, so the two are asked about together.
+      const figure = `${n.name} ${formatValue(numericValue(n, amount), context.locale ?? "en-IN")}`;
+      return state.onlyByPhone && amount !== ask ? checkWithPrincipal({ ...plan, toCheck: [figure] }, [figure, ...uncovered], false) : checkWithPrincipal(plan, uncovered, false);
+    }
     if (!countersLeft || finalOffer || repeated) {
-      return finalAt(plan, view, amount, keep, `${finalOffer ? "A stated final offer" : repeated ? "A repeated offer" : "After the last counteroffer, an offer"} within the mandate; state complete terms.${declineReason}`);
+      return closeAtTheirs(plan, view, amount, keep, `${finalOffer ? "A stated final offer" : repeated ? "A repeated offer" : "After the last counteroffer, an offer"} within the mandate; state complete terms.${declineReason}`);
     }
     if (g.concessionSteps.length === 0) {
       // No approved steps: close when the gap is one increment or after two counters, else meet in the middle.
-      if (state.countersMade >= 2 || Math.abs(ask - amount) <= q) return finalAt(plan, view, amount, keep, `Offer is within the mandate; state complete terms.${declineReason}`);
+      if (state.countersMade >= 2 || Math.abs(ask - amount) <= q) return closeAtTheirs(plan, view, amount, keep, `Offer is within the mandate; state complete terms.${declineReason}`);
       const cap = allowanceCap(context);
       const halfway = roundUp((ask + amount) / 2, q, n.direction);
       // The midpoint never spends more than the unused allowance.
       const middle = Math.abs(ask - halfway) <= cap ? halfway : ask - towardSign(n) * Math.floor(cap / q) * q;
       if (middle === ask) return holdAt(plan, view, ask, keep, "No unused discount allowance fits a step; the offer stays where it is.");
-      if (middle === amount) return finalAt(plan, view, amount, keep, `Offer is within the mandate; state complete terms.${declineReason}`);
+      if (middle === amount) return closeAtTheirs(plan, view, amount, keep, `Offer is within the mandate; state complete terms.${declineReason}`);
       return counterAt(plan, view, middle, keep, `Offer is within the mandate but below the ask; counter in between.${declineReason}`, "halve_distance");
     }
     if (noAllowance(context)) return holdAt(plan, view, ask, keep, "No new commitment from the counterparty: no unused discount allowance, so the offer stays where it is.");
@@ -613,7 +653,7 @@ function chooseMove(state: NegotiationState, interp: Interpretation, deal: DealI
     }
     const next = concede(state, g, n, ask, limit, amount, q, allowanceCap(context));
     if (next.value === ask) return holdAt(plan, view, ask, keep, "No permitted step fits; the offer stays where it is.");
-    if (atLeast(amount, next.value)) return finalAt(plan, view, amount, keep, `Offer is within the mandate; state complete terms.${declineReason}`);
+    if (atLeast(amount, next.value)) return closeAtTheirs(plan, view, amount, keep, `Offer is within the mandate; state complete terms.${declineReason}`);
     return counterAt(plan, view, next.value, keep, `Offer is within the mandate but below the ask; counter.${declineReason}`, next.tactic);
   }
 
@@ -781,7 +821,9 @@ function leaveIt(plan: Plan, state: NegotiationState, interp: Interpretation, co
     if (approvedFor(state, hashTerms(terms)) || state.approvals.some((a) => a.termsHash === hashTerms(terms) && a.decision === "rejected" && a.mandateRevision === state.mandateRevision)) return null;
     return { ...plan, move: "state_final_terms", action: "request_approval", asksPrincipal: true, leaving: interp.saysGoodbye === true, unresolved: [], openRequests: [...new Set([...uncovered, ...state.openRequests, ...state.offerConditions])], questions: [], offer: { terms, basis: "final_terms" }, decision: { kind: "state_final_terms", reason: "They took our price and left it with Kritva: the principal decides on it." } };
   }
-  if (interp.offerTerms.some((t) => t.termId === (n ?? view.unpriced)?.termId)) return null;
+  // A price said while leaving goes to the principal when it is one they could take; otherwise it is answered first.
+  const priced = interp.offerTerms.some((t) => t.termId === (n ?? view.unpriced)?.termId);
+  if (priced && (interp.offerKind !== "offer" || (!interp.checkAndReturn && state.lastCounterpartyCheck?.result !== "fits"))) return null;
   // Nothing said about money yet on a call Kritva placed: that is what it rang for, so it comes first.
   if (!interp.saysGoodbye) {
     const lead = leadTheCall(plan, state, context);
@@ -793,15 +835,26 @@ function leaveIt(plan: Plan, state: NegotiationState, interp: Interpretation, co
   if (insisted.length > 0) return checkWithPrincipal({ ...plan, toCheck: insisted }, [...new Set([...insisted, ...uncovered, ...state.openRequests, ...state.offerConditions, ...state.openQuestions])], true);
   const open = [...new Set([...uncovered, ...state.openRequests, ...state.offerConditions])];
   const toAnswer = [...new Set([...open, ...state.openQuestions])];
+  // What they now say they can do replaces what they said before, however good that was: "no, 50 is all I have, ask them".
+  const nowSay = priced || !n ? undefined : interp.notes?.find((note) => note.kind === "budget" && note.value?.type === "money")?.value;
+  const before = state.pendingFinal?.communicated ? state.pendingFinal.terms : state.lastCounterpartyCheck?.checkedTerms;
+  const earlier = before?.find((t) => t.termId === n?.termId)?.value;
+  if (n && nowSay && "amount" in nowSay && earlier && "amount" in earlier && (n.direction === "up" ? (nowSay.amount as number) < (earlier.amount as number) : (nowSay.amount as number) > (earlier.amount as number))) {
+    const figure = `${n.name} ${formatValue(nowSay, context.locale ?? "en-IN")}`;
+    return checkWithPrincipal({ ...plan, toCheck: [figure] }, [...new Set([figure, ...toAnswer])], true);
+  }
   // Complete terms already read back to them are what is on the table, not an older offer of theirs.
-  const final = state.pendingFinal?.communicated && clearedNow(state, state.pendingFinal.offerId, state.pendingFinal.termsHash) ? state.pendingFinal : null;
+  const final = !priced && state.pendingFinal?.communicated && clearedNow(state, state.pendingFinal.offerId, state.pendingFinal.termsHash) ? state.pendingFinal : null;
   if (final && n && !explicitlyForbidden(view, n.termId) && !approvedFor(state, final.termsHash)) {
     return { ...plan, move: "state_final_terms", action: "request_approval", asksPrincipal: true, leaving: interp.saysGoodbye === true, unresolved: [], openRequests: open, questions: [], offer: { terms: final.terms, basis: "final_terms" }, decision: { kind: "state_final_terms", reason: "They left it with Kritva after hearing the complete terms: the principal decides on those." } };
   }
   const theirs = state.lastCounterpartyCheck;
   const amount = theirs?.checkedTerms.find((t) => t.termId === n?.termId)?.value;
   if (n && theirs && theirs.findings.every((f) => f.status === "fits" || f.basis === "unaddressed" || f.basis === "descriptive") && amount && "amount" in amount && !explicitlyForbidden(view, n.termId)) {
-    const terms = finalPackage(view, amount.amount as number, theirs.checkedTerms.filter((t) => t.termId !== n.termId && theirs.findings.some((f) => f.termId === t.termId && f.status === "fits")));
+    // They have since talked about our newer price as theirs to take: that is the one to decide on, never an older one that is worse for our side.
+    const said = state.counterpartySaidAmounts.at(-1);
+    const newer = !priced && interp.priceConcern !== "objection" && state.onlyByPhone && state.askHeard && state.currentAsk !== null && said === state.currentAsk && (n.direction === "up" ? state.currentAsk > (amount.amount as number) : state.currentAsk < (amount.amount as number));
+    const terms = finalPackage(view, newer ? clampToLimit(n, state.currentAsk!) : (amount.amount as number), theirs.checkedTerms.filter((t) => t.termId !== n.termId && theirs.findings.some((f) => f.termId === t.termId && f.status === "fits")));
     const hash = hashTerms(terms);
     if (!state.approvals.some((a) => a.termsHash === hash && a.decision !== "approved" && a.mandateRevision === state.mandateRevision)) {
       return { ...plan, move: "state_final_terms", action: "request_approval", asksPrincipal: true, leaving: interp.saysGoodbye === true, unresolved: [], openRequests: open, questions: [], offer: { terms, basis: "final_terms" }, decision: { kind: "state_final_terms", reason: "They left it with Kritva and their offer is within the mandate: the principal decides on it." } };
@@ -952,7 +1005,8 @@ const WRAP_UP_QUESTIONS = {
 function withWrapUp(plan: Plan, state: NegotiationState, offerId: string | null, context: StrategyContext): Plan {
   if (!offerId) return plan;
   const step = wrapUpStep(state, offerId, context);
-  if (!step) return plan;
+  // Everything is said and the offer is with the principal: on a call Kritva placed, that is the end of it.
+  if (!step) return plan.move === "await_approval" && state.onlyByPhone && plan.questions.length === 0 ? { ...plan, endCall: true } : plan;
   const contact = state.onlyByPhone ? "call" : state.followUp.contact;
   if (step === "close") return { ...plan, followUp: { step, offerId, contact }, endCall: true, questions: [] };
   const key = step === "validity" ? FOLLOW_UP_KEYS.validity : step === "contact" ? FOLLOW_UP_KEYS.contact : FOLLOW_UP_KEYS.phone;

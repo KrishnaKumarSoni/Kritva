@@ -341,7 +341,7 @@ export function theirLanguage(conversation: ComposeInput["conversation"], theirM
 }
 
 /** Their language: the call's, or else the script of their latest message (Latin script reads as English). */
-function replyLanguage(input: Pick<ComposeInput, "language" | "theirMessage" | "conversation">): string | null {
+function replyLanguage(input: Pick<ComposeInput, "language" | "theirMessage" | "conversation" | "channel">): string | null {
   if (input.language) return languageName(input.language);
   // A reply code starts (an approval, an end) follows the language of their latest message.
   const text = input.theirMessage ?? [...input.conversation].reverse().find((m) => m.speaker === "counterparty")?.text ?? "";
@@ -352,6 +352,8 @@ function replyLanguage(input: Pick<ComposeInput, "language" | "theirMessage" | "
   if (script) return languageName(script);
   // Latin letters: Hindi typed in English letters, or English. Decided here from their words, like the script:
   // left to the writer, typed Hindi was answered in English and an English chat turned Hindi.
+  // Said on a call, Hindi is Hindi, whichever letters the transcript used.
+  if (input.channel === "voice" && typedHindi(text)) return languageName("hi");
   return typedHindi(text) ? "Hindi, typed in Latin letters the way they wrote it" : "English";
 }
 
@@ -359,8 +361,8 @@ function replyLanguage(input: Pick<ComposeInput, "language" | "theirMessage" | "
  * Hindi typed in Latin letters ("bhai kitne ka hai?"): at least two everyday Hindi words that are not
  * also English words. Reading their input, like the script; how Kritva then speaks is in the guide.
  */
-const TYPED_HINDI_WORDS = new Set(["hai", "hain", "kya", "kyun", "kaise", "kaisa", "nahi", "nahin", "nhi", "karo", "karna", "kijiye", "dijiye", "mein", "mujhe", "aap", "aapka", "aapko", "tum", "bhai", "bhaiya", "yaar", "thoda", "kitna", "kitne", "kitni", "accha", "acha", "achha", "theek", "thik", "haan", "bahut", "bohot", "wala", "wali", "abhi", "chahiye", "raha", "rahi", "rahe", "tha", "thi", "hoga", "mehenga", "mehnga", "sasta", "paisa", "paise", "batao", "bolo", "dedo", "lelo", "kar", "aur", "kam", "zyada", "jyada"]);
-function typedHindi(text: string): boolean {
+const TYPED_HINDI_WORDS = new Set(["hai", "hain", "kya", "kyun", "kaise", "kaisa", "nahi", "nahin", "nhi", "karo", "karna", "kijiye", "dijiye", "mein", "mujhe", "aap", "aapka", "aapko", "tum", "bhai", "bhaiya", "yaar", "thoda", "kitna", "kitne", "kitni", "accha", "acha", "achha", "theek", "thik", "haan", "boliye", "bataiye", "bilkul", "bahut", "bohot", "wala", "wali", "abhi", "chahiye", "raha", "rahi", "rahe", "tha", "thi", "hoga", "mehenga", "mehnga", "sasta", "paisa", "paise", "batao", "bolo", "dedo", "lelo", "kar", "aur", "kam", "zyada", "jyada"]);
+export function typedHindi(text: string): boolean {
   const words = text.toLowerCase().match(/[a-z]+/g) ?? [];
   return words.filter((w) => TYPED_HINDI_WORDS.has(w)).length >= 2;
 }

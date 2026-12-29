@@ -11,6 +11,7 @@ import { hashTerms, type Actor, type Channel, type NewEvent, type OfferTerm, typ
 import { newEventId, type NegotiationRecord } from "../record/store.ts";
 import type { DealGroups } from "../record/groups.ts";
 import { composeBrief, EXACT_TERMS_SLOT, REPLY_SCHEMA, REWORD_PROMPT, theirLanguage } from "./compose.ts";
+import { answerableFacts, CALL_LINES_PROMPT, callLinesRequest, expandReading, factChecks, type FactMatch, type FactMatches, joinLines, moodOf, type PriceChoice, priceForOurTerms, readCallLines, SPOKEN_READ_PROMPT, spokenReadRequest, spokenReply, spokenWho, stillAsked, termStatements, type SpokenAsk, type SpokenLine } from "./spoken.ts";
 import { interpretRequest, readInterpretation, type FulfillmentTerms, type InterpretInput } from "./interpret.ts";
 import { user, type Model, type ModelSettings } from "@openai/agents";
 import { eventItem, historyItems, readingContextItem, runNegotiator, StructuredLlmAgentModel, type AgentConfig, type SendOutcome } from "../agent/negotiator.ts";
@@ -68,6 +69,10 @@ export interface EngineOptions {
    */
   agentModel?: Model | string;
   agentModelSettings?: ModelSettings;
+  /**
+   * A fast model for phone calls: it reads their words in a short form, and code says the move (spoken.ts). Without one, a call is handled like a chat.
+   */
+  spoken?: StructuredLlm;
   /** The clock (tests fix it). */
   now?: () => Date;
   /** Where "till tonight" is read (default Asia/Kolkata). */
@@ -123,6 +128,15 @@ export class NegotiationEngine {
   readonly #locks = new Map<string, Promise<unknown>>();
   readonly #agentModel: Model | string | undefined;
   readonly #agentModelSettings: ModelSettings | undefined;
+  readonly #spoken: StructuredLlm | undefined;
+  /** The latest reading of each call, perhaps started before they finished. */
+  readonly #quick = new Map<string, QuickReading>();
+  /** The prices they last named side by side on each call, each with what it is for. */
+  readonly #choices = new Map<string, PriceChoice[]>();
+  /** What they asked last on each call, and whether the reply to it was dropped before they heard any of it. */
+  readonly #asked = new Map<string, { asks: SpokenAsk[]; singly: boolean; unheard: boolean }>();
+  readonly #lines = new Map<string, Promise<CallLines>>();
+  readonly #linesReady = new Map<string, CallLines>();
   readonly #now: () => Date;
   readonly #timeZone: string;
   readonly #countryCode: string;
@@ -145,6 +159,7 @@ export class NegotiationEngine {
     this.#listingDetails = options.listingDetails ?? new Map();
     this.#agentModel = options.agentModel;
     this.#agentModelSettings = options.agentModelSettings;
+    this.#spoken = options.spoken;
     this.#now = options.now ?? (() => new Date());
     this.#timeZone = options.timeZone ?? "Asia/Kolkata";
     this.#countryCode = options.countryCode ?? "91";
@@ -282,20 +297,15 @@ export class NegotiationEngine {
     }
 
     try {
-      const conversation = await this.#conversation(sessionId, inbound.event.id);
-      const openQuestions = projectCounterparty(await this.#record.context(sessionId), before.view.negotiable?.termId ?? null)
-        .questions.filter((q) => q.status === "asked" || q.status === "partial")
-        .map((q) => ({ id: q.id, text: q.text }));
-      const fulfillment = this.#listingDetails.get(before.view.mandate.caseId)?.fulfillment;
-      // Follow-up details are read only where they can matter: accepting terms, waiting on the principal, or after a decline.
-      const followUpReading = before.status === "awaiting_approval" || before.pendingFinal?.communicated === true || (before.outcome.kind === "no_agreement" && before.followUp.decision?.decision === "declined");
-      const readingInput: InterpretInput = { view: before.view, publicTerms: publicDealTerms(before), subject: this.publicSubject(before.view), fulfillment, lastStated: before.lastCommunicated, conversation, message: currentMessage, locale: this.#locale, openQuestions, followUp: followUpReading ? { now: this.#now(), timeZone: this.#timeZone } : null };
+      const readingInput = await this.#readingInput(before, inbound.event.id, currentMessage);
+      const { conversation } = readingInput;
       const reading = interpretRequest(readingInput);
       const capture: { error: unknown } = { error: null };
       const turn: { planned: Planned | null; ctx: ActContext | null; interpretMs: number } = { planned: null, ctx: null, interpretMs: 0 };
       const rephrase = false;
 
       // read_message: the agent's reading goes through the same grounding, recording and planning as before.
+      let yesAndGoAhead = false;
       const readMessage = async (json: unknown): Promise<Record<string, unknown>> => {
         if (turn.planned) return turn.planned.drafting.brief;
         turn.interpretMs = Math.round(performance.now() - started);
@@ -311,9 +321,17 @@ export class NegotiationEngine {
           interp.priceConcern = "objection";
           if (interp.offerTerms.length === 0) interp.offerKind = undefined;
         }
+        // "If X, then <the price just read to them> is fine", or "yes, just tell me X": a yes that hangs on X, which only the principal can settle.
+        const saysTheirs = channel === "voice" && (interp.offerConditions ?? []).length > 0 && (startsWithYes(input.text) || interp.offerTerms.some((t) => t.termId === mainTerm));
         // "Yes, that's fine. When do we meet?" answers the terms just read to them, whatever they ask next.
-        if (!interp.acceptsStatedTerms && before.status === "active" && before.pendingFinal?.communicated && interp.offerTerms.length === 0 && interp.priceConcern !== "objection"
-          && !["reject", "end"].includes(interp.intent) && !interp.isConsidering && !interp.checkAndReturn && !interp.endsNegotiation && !interp.cannotTalkNow && opensWithYes(input.text)) {
+        if (!interp.acceptsStatedTerms && before.status === "active" && before.pendingFinal?.communicated && interp.priceConcern !== "objection"
+          // "Yes, confirmed at X with Y" says the terms back, which is a yes to them.
+          && interp.offerTerms.every((t) => before.pendingFinal!.terms.some((x) => x.termId === t.termId && JSON.stringify(x.value) === JSON.stringify(t.value)))
+          && !["reject", "end"].includes(interp.intent) && (!interp.isConsidering || saysTheirs) && !interp.checkAndReturn && !interp.endsNegotiation && !interp.cannotTalkNow && (opensWithYes(input.text) || onlyYes(input.text) || yesAndGoAhead
+            // "Yes, okay, but when will you come?": a yes with a question beside it. It only sends the terms to the principal to decide.
+            || (channel === "voice" && yesWords(input.text, true) >= 2 && before.view.acceptRequiresApproval && !approvedFor(before, before.pendingFinal.termsHash) && interp.offerTerms.length === 0 && (interp.offerConditions ?? []).length === 0)
+            // "Yes, right, 2,400, parts extra": a yes to the terms, with what they add beside it for the principal.
+            || (channel === "voice" && interp.offerTerms.length > 0 && startsWithYes(input.text)) || saysTheirs)) {
           const { events } = await this.#record.context(sessionId);
           const lastHeard = heardMessages(events).findLast((m) => m.direction === "outbound");
           const said = events.find((e) => e.id === lastHeard?.id);
@@ -421,7 +439,26 @@ export class NegotiationEngine {
       };
 
       let worded: { text: string; question: string | null } | null = null;
-      try {
+      // On a call: one short reading, the move, and words code has ready. Only what has no line there is worded by the agent.
+      if (channel === "voice" && this.#spoken) {
+        const quick = this.#quickReading(sessionId, readingInput);
+        const heard = await quick.reading.catch(() => null);
+        if (heard) {
+          const { reading: full, asks: now, onlyNextStep, asksForLess, toldToAsk, doubted, choices } = expandReading(before.view, heard, quick.facts, currentMessage, await quick.matches(), before.askHistory);
+          // "Shall I take it to them?" "Yes, please check with them": when the principal still has to say yes, that is one.
+          yesAndGoAhead = onlyNextStep && startsWithYes(currentMessage, before.view.acceptRequiresApproval && !(before.pendingFinal && approvedFor(before, before.pendingFinal.termsHash)));
+          if (choices.length > 0) this.#choices.set(sessionId, choices);
+          else priceForOurTerms(before.view, full, this.#choices.get(sessionId) ?? []);
+          await readMessage(full);
+          // They went on before hearing a word of the last reply: what they asked then is still to be answered.
+          const earlier = this.#asked.get(sessionId);
+          const asks = [...(earlier?.unheard && earlier.singly === quick.singly ? stillAsked(earlier.asks, now) : []), ...now];
+          this.#asked.set(sessionId, { asks, singly: quick.singly, unheard: false });
+          worded = await this.#sayPlanned(writes, turn.planned!.drafting, { asks, singly: quick.singly, asksForLess, toldToAsk, doubted, mood: moodOf(before.view, turn.ctx!.interp), language: input.language ?? null }, agent);
+          worded ??= await this.#speak(writes, turn.planned!.drafting, agent, "Their latest message has been read and the move is decided. Word this reply to it.");
+        }
+      }
+      if (!turn.planned) try {
         const { payload } = reading;
         const { recent_conversation: _history, counterparty_message: _message, ...context } = payload;
         void _history;
@@ -466,6 +503,122 @@ export class NegotiationEngine {
       if (error instanceof WriteFailure) return { ok: false, code: error.code, message: error.message };
       throw error;
     }
+  }
+
+  /** The public context their message is read against. */
+  async #readingInput(before: NegotiationState, messageId: string, message: string): Promise<InterpretInput> {
+    const { sessionId, view } = before;
+    const openQuestions = projectCounterparty(await this.#record.context(sessionId), view.negotiable?.termId ?? null)
+      .questions.filter((q) => q.status === "asked" || q.status === "partial")
+      .map((q) => ({ id: q.id, text: q.text }));
+    // Follow-up details are read only where they can matter: accepting terms, waiting on the principal, or after a decline.
+    const followUpReading = before.status === "awaiting_approval" || before.pendingFinal?.communicated === true || (before.outcome.kind === "no_agreement" && before.followUp.decision?.decision === "declined");
+    return {
+      view, publicTerms: publicDealTerms(before), subject: this.publicSubject(view), fulfillment: this.#listingDetails.get(view.mandate.caseId)?.fulfillment, lastStated: before.lastCommunicated,
+      conversation: await this.#conversation(sessionId, messageId), message, locale: this.#locale, openQuestions, followUp: followUpReading ? { now: this.#now(), timeZone: this.#timeZone } : null,
+    };
+  }
+
+  /**
+   * On a call: starts reading what they have said so far while they pause, in case that is all of it. Nothing
+   * is recorded or decided. The turn uses the reading only if it is about exactly these words, in exactly
+   * this conversation; anything else is read afresh.
+   */
+  async prepareReply(input: { sessionId: string; text: string }): Promise<void> {
+    if (!this.#spoken || !input.text.trim()) return;
+    const ctx = await this.#record.context(input.sessionId);
+    if (!ctx.mandate) return;
+    this.#quickReading(input.sessionId, await this.#readingInput(projectState(ctx), "", input.text));
+  }
+
+  /** The short reading of their words. The same words, in the same conversation, are read once. */
+  #quickReading(sessionId: string, input: InterpretInput): QuickReading {
+    const llm = this.#spoken!;
+    void this.#callLines(input.view).catch(() => undefined);
+    // One thing at a time when the lines are ready: a question then matches exactly what answers it.
+    const ready = this.#linesReady.get(this.#callLinesRequest(input.view).content);
+    const facts = ready ? ready.facts.map((l) => l.en) : answerableFacts(input.view);
+    const { payload, schema } = spokenReadRequest(input, facts);
+    const content = JSON.stringify(payload);
+    const earlier = this.#quick.get(sessionId);
+    if (earlier?.content === content) return earlier;
+    // Beside the reading, never after it: what is not back shortly after the reading is done without.
+    const matches: FactMatch[] = [];
+    let back = 0;
+    const checks = Promise.all(factChecks(input.message, facts).map((check) => llm.generate({ purpose: "fact_check", system: check.system, messages: [{ role: "user", content: check.content }], schema: { name: "kritva_fact_check", jsonSchema: check.schema } })
+      .then(({ json }) => { matches.push(...check.read(json)); back += 1; }, () => undefined)));
+    const quick: QuickReading = {
+      content, facts, singly: ready !== undefined,
+      matches: async () => {
+        await Promise.race([checks, new Promise((done) => setTimeout(done, FACT_CHECK_GRACE_MS))]);
+        return { matches: [...matches], complete: back > 0 && back === factChecks(input.message, facts).length };
+      },
+      reading: hedged(async (signal) => (await llm.generate({ purpose: "spoken_reading", system: SPOKEN_READ_PROMPT, messages: [{ role: "user", content }], schema: { name: "kritva_spoken_reading", jsonSchema: schema }, signal })).json),
+    };
+    // Read ahead and perhaps never used: a failure is dealt with by the turn that uses it.
+    quick.reading.catch(() => { if (this.#quick.get(sessionId) === quick) this.#quick.delete(sessionId); });
+    this.#quick.set(sessionId, quick);
+    return quick;
+  }
+
+  /** The deal's facts and terms as lines Kritva can say, written once for a deal before anyone asks. */
+  #callLinesRequest(view: MandateView) {
+    const facts = answerableFacts(view);
+    const terms = termStatements(view, this.#locale);
+    const statements = [...facts, ...terms.map((t) => t.statement)];
+    const { payload, schema } = callLinesRequest(view, statements, spokenWho(view, this.#publicName(view), "en"));
+    return { facts, terms, statements, schema, content: JSON.stringify(payload) };
+  }
+
+  #callLines(view: MandateView): Promise<CallLines> {
+    const llm = this.#spoken!;
+    const { facts, terms, statements, schema, content } = this.#callLinesRequest(view);
+    const earlier = this.#lines.get(content);
+    if (earlier) return earlier;
+    const made = (async (): Promise<CallLines> => {
+      if (statements.length === 0) return { facts: [], statements: new Map(), terms: new Map() };
+      const { json } = await llm.generate({ purpose: "call_lines", system: CALL_LINES_PROMPT, messages: [{ role: "user", content }], schema: { name: "kritva_call_lines", jsonSchema: schema } });
+      const lines = readCallLines(json, statements);
+      const ready: CallLines = {
+        facts: facts.flatMap((_, i) => lines.get(i + 1) ?? []),
+        statements: new Map(facts.flatMap((_, i) => (lines.has(i + 1) ? [[i + 1, joinLines(lines.get(i + 1)!)] as const] : []))),
+        terms: new Map(terms.flatMap((t, i) => (lines.has(facts.length + i + 1) ? [[t.termId, joinLines(lines.get(facts.length + i + 1)!)] as const] : []))),
+      };
+      // A statement without lines would go missing from what she knows: then they are matched whole.
+      if (facts.every((_, i) => lines.has(i + 1))) this.#linesReady.set(content, ready);
+      return ready;
+    })();
+    this.#lines.set(content, made);
+    made.catch(() => this.#lines.delete(content));
+    return made;
+  }
+
+  /** The planned move in words code has ready, held to the same checks as any reply; null when it has none that pass. */
+  async #sayPlanned(writes: Writer, d: Drafting, heard: { asks: SpokenAsk[]; singly?: boolean; asksForLess: boolean; toldToAsk?: boolean; doubted?: boolean; mood: ReturnType<typeof moodOf>; language: string | null }, agent: Actor): Promise<{ text: string; question: string | null } | null> {
+    const { language } = heard;
+    if (language !== "hi" && language !== "en") return null;
+    const { state, plan } = d;
+    const needsLines = heard.asks.some((a) => a.fact !== null) || (plan.publicTermAnswers?.length ?? 0) > 0 || plan.declined.length > 0;
+    // Written before the call; only a question in its first moments could find them unfinished.
+    const none: CallLines = { facts: [], statements: new Map(), terms: new Map() };
+    const lines = await Promise.race([this.#callLines(state.view).catch(() => none), new Promise<CallLines>((r) => setTimeout(() => r(none), needsLines ? 1_200 : 0))]);
+    const reply = spokenReply({
+      view: state.view, plan, language, who: spokenWho(state.view, d.publicPrincipalName, language), named: Boolean(d.publicPrincipalName), subject: d.subject,
+      theirFigure: state.counterpartyAmounts.at(-1) ?? plan.statedBudget ?? state.counterpartySaidAmounts.findLast((a) => !state.askHistory.includes(a) && state.currentAsk !== null && a >= state.currentAsk / 5 && a <= state.currentAsk * 5) ?? null, price: state.currentAsk, ourFigures: state.askHistory, asksForLess: heard.asksForLess, toldToAsk: heard.toldToAsk === true, doubted: heard.doubted === true,
+      said: d.conversation.filter((m) => m.speaker === "agent").map((m) => m.text), asks: heard.asks, facts: heard.singly ? new Map(lines.facts.map((l, i) => [i + 1, l] as const)) : lines.statements, terms: lines.terms, mood: heard.mood, byPhone: state.onlyByPhone, locale: this.#locale,
+    });
+    if (!reply) return null;
+    if (reply.ends) plan.endCall = true;
+    const checked = await this.#checkDraft(writes, d, reply, agent, true);
+    return checked.ok ? { text: checked.text, question: checked.question } : null;
+  }
+
+  /** What Kritva says first on a call, or when she rings back: from code when it has the words, else from the agent. */
+  async #sayFirst(writes: Writer, d: Drafting, agent: Actor): Promise<{ text: string; question: string | null } | null> {
+    if (!this.#spoken || d.brief.channel !== "voice") return null;
+    const spoken = typeof d.brief.reply_language === "string" ? d.brief.reply_language : "";
+    return this.#sayPlanned(writes, d, { asks: [], asksForLess: false, mood: null, // Hindi said on a call is Hindi, whichever letters the transcript used.
+      language: /^Hindi\b/.test(spoken) ? "hi" : /^English/.test(spoken) ? "en" : d.plan.opening && spoken === "" ? "hi" : null }, agent);
   }
 
   /**
@@ -583,6 +736,9 @@ export class NegotiationEngine {
     await writes.put({ id: newEventId(), type: "decision", channel: null, payload: this.#decisionPayload(plan, state, plan.ask ? [...ctx.related, plan.ask.questionId] : ctx.related, ctx.interp) }, ctx.agent);
 
     if (plan.move === "confirm_agreement" && plan.acceptanceOf) plan.approvalGranted = Boolean(approvedFor(state, plan.acceptanceOf.termsHash));
+    // The deal is made with what the principal also said yes to, and it is said so.
+    if (plan.move === "confirm_agreement" && plan.approvalGranted && state.alsoAgreed.length > 0) plan.alsoAgreed = state.alsoAgreed;
+    if (plan.move === "state_final_terms" && plan.action === "propose" && (ctx.interp.offerConditions?.length ?? 0) > 0) plan.alongside = true;
     const offerIds = await this.#recordCommitments(writes, state, plan, ctx.inboundId, ctx.agent);
     return { plan, state, prepared, offerIds, exception: false, drafting: this.#drafting(state, plan, ctx.conversation, ctx.currentMessage, ctx.channel, ctx.language) };
   }
@@ -906,7 +1062,7 @@ export class NegotiationEngine {
       const lastSentence = draft.split(/(?<=[.!?])\s+/).at(-1);
       const embedded = lastSentence?.endsWith("?") && draft.indexOf("?") === draft.lastIndexOf("?") ? lastSentence : null;
       const separate = composed.question ? clean(composed.question) : null;
-      const phrased = embedded ?? separate;
+      const phrased = separate && draft.endsWith(separate) ? separate : (embedded ?? separate);
       if (phrased && /^[^?]+\?$/.test(phrased) && phrased.length <= 500 && (embedded || !draft.includes("?"))) question = phrased;
       // The writer may leave out a selected question the conversation already answers, saying why; it stays unasked.
       else if (!phrased && !draft.includes("?") && composed.skipQuestionBecause) question = null;
@@ -945,7 +1101,7 @@ export class NegotiationEngine {
     const framing = draft.split(EXACT_TERMS_SLOT);
     if (exactTerms && plan.offer && framing.length === 2 && onlyKnownFigures(framing.join(" "), plan.offer.terms, subject) && (plan.move !== "state_final_terms" || framing[1]!.includes("?") || (!NOT_LATIN.test(framing.join(" ")) && /\bconfirm\b/i.test(framing[1]!)))) {
       const foreign = NOT_LATIN.test(framing.join(" "));
-      const terms = speakTerms(state.view, plan.offer.terms, this.#locale, !foreign);
+      const terms = speakTerms(state.view, plan.offer.terms, this.#locale, !foreign, replyLanguage === "Hindi");
       const [before, after] = framing as [string, string];
       // Inside a sentence ("The agreed terms are ...") the subject is not capitalised.
       const midSentence = !foreign && before.trim().length > 0 && !/[.!?:।]\s*$/.test(before);
@@ -1261,6 +1417,8 @@ export class NegotiationEngine {
       { kind: "system", partyId: null },
     );
     if (!result.ok) return { ok: false, code: result.error.code === "write_failed" ? "write_failed" : "invalid_event", message: result.error.message };
+    const asked = this.#asked.get(input.sessionId);
+    if (asked && input.status === "interrupted" && !input.deliveredText?.trim()) asked.unheard = true;
     return result.event;
   }
 
@@ -1505,7 +1663,8 @@ export class NegotiationEngine {
     }
     const conversation = await this.#conversation(state.sessionId, null);
     const event = callBack ? "You are calling them back with the decision of the person you represent." : "The person you represent has decided.";
-    const worded = await this.#speak(writes, this.#drafting(state, plan, conversation, null, channel), agent, event);
+    const drafting = this.#drafting(state, plan, conversation, null, channel);
+    const worded = (await this.#sayFirst(writes, drafting, agent)) ?? (await this.#speak(writes, drafting, agent, event));
     const current = projectState(await this.#record.context(state.sessionId));
     if (!worded || current.mandateRevision !== state.mandateRevision || current.status === "paused") return { reply: null };
     await this.#recordGate(writes, plan, { decision: "allow", reasons: [], mandateRevision: state.mandateRevision, termsHash: plan.offer ? hashTerms(plan.offer.terms) : null, breachedRuleIds: [] }, "send", offerIds[0] ?? null, agent);
@@ -1763,11 +1922,13 @@ export class NegotiationEngine {
         const text = (last.payload as { text: string }).text;
         if (NAMES_KRITVA.test(text) && !(last.payload as { offerIds: string[] }).offerIds.length) return { ok: true, reply: { messageId: last.id, text, offerIds: [], channel: input.channel } };
       }
+      if (this.#spoken && input.channel === "voice") void this.#callLines(state.view).catch(() => undefined);
       const conversation = await this.#conversation(input.sessionId, "");
       plan.calledBefore = conversation.length > 0;
       const writes = new Writer(this.#record, input.sessionId);
       try {
-        const text = (await this.#speak(writes, this.#drafting(state, plan, conversation, null, input.channel), agent, plan.outbound ? "You called them and they just answered. Nobody has spoken yet." : "A conversation is starting. Nobody has spoken yet."))?.text ?? null;
+        const drafting = this.#drafting(state, plan, conversation, null, input.channel);
+        const text = ((await this.#sayFirst(writes, drafting, agent)) ?? await this.#speak(writes, drafting, agent, plan.outbound ? "You called them and they just answered. Nobody has spoken yet." : "A conversation is starting. Nobody has spoken yet."))?.text ?? null;
         if (text === null) return { ok: false, code: "invalid_event", message: "The greeting did not pass the outgoing check." };
         const current = projectState(await this.#record.context(input.sessionId));
         if (current.status !== "active" || current.mandateRevision !== state.mandateRevision) return { ok: false, code: "not_pending", message: "The negotiation changed before the greeting was ready." };
@@ -1804,6 +1965,40 @@ export class NegotiationEngine {
     return heardMessages(events)
       .filter((m) => m.id !== excludeId)
       .map((m) => ({ speaker: m.direction === "inbound" ? ("counterparty" as const) : ("agent" as const), text: m.text }));
+  }
+}
+
+interface CallLines {
+  /** Everything they may be told, one thing in each line. */
+  facts: SpokenLine[];
+  /** The same, by the statement it came from. */
+  statements: Map<number, SpokenLine>;
+  terms: Map<string, SpokenLine>;
+}
+
+interface QuickReading {
+  /** What was read, so it is used only for exactly that. */
+  content: string;
+  facts: string[];
+  /** The facts are the prepared lines, one thing each, not the statements they came from. */
+  singly: boolean;
+  reading: Promise<unknown>;
+  /** Questions a known fact answers, as far as the checks beside the reading have come. */
+  matches: () => Promise<FactMatches>;
+}
+/** How long a finished reading waits for the checks that ran beside it. */
+const FACT_CHECK_GRACE_MS = 250;
+
+/**
+ * The same small question takes a model anywhere from half a second to more than one, and now and then many.
+ * On a call it is asked twice at once and the first answer counts, so one slow answer is not a silence.
+ */
+async function hedged<T>(call: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const stop = new AbortController();
+  try {
+    return await Promise.any([call(stop.signal), call(stop.signal)]);
+  } finally {
+    stop.abort();
   }
 }
 
@@ -1883,16 +2078,26 @@ const TAKES_IT = /\b(?:take it|deal|done|agreed|accept|go ahead|works for me|le 
  * fine.", "हाँ, ठीक है।"). A single "okay" or "हाँ" before a question is how people answer the phone.
  */
 function opensWithYes(text: string): boolean {
-  const first = /^([^.!?।;]+)[.!।;]/u.exec(text.trim())?.[1]?.replace(/[’‘]/g, "'");
-  if (!first) return false;
-  const yes = /^[\s,]*(?:yes|yeah|yep|okay|ok|sure|absolutely|definitely|(?:it's |that's |it is |that is |that |this )?(?:still )?(?:fine|good|great|perfect|okay|ok|works)(?: (?:for|with|by) me)?|sounds good|all good|agreed|confirmed|done|haa?n|ji|bilkul|theek hai|thik hai|sahi hai|हाँ|हां|जी|बिल्कुल|बिलकुल|(?:अभी भी )?(?:ठीक|सही) है|मंज़ूर है|मंजूर है|पक्का|चलेगा|ஆமாம்|ஆமா|ஆம்|சரி|ஓகே|అవును|సరే|ಹೌದು|ಸರಿ|അതെ|ശരി|হ্যাঁ|ঠিক আছে|हो|चालेल|ठीक आहे)(?![\p{L}\p{M}\p{N}'])/iu;
-  let rest = first;
+  const first = /^([^.!?।;]+)[.!।;]/u.exec(text.trim())?.[1];
+  return first !== undefined && yesWords(first) >= 2;
+}
+
+/** "Yes, fine, send me the details": a yes first, unless it is about asking someone. */
+const startsWithYes = (text: string, toAsk = false) => yesWords(text, true) >= 1 && (toAsk || !/\b(?:ask|check)\b|पूछ/iu.test(text));
+
+/** "Yes.", "हाँ, सही है": nothing in the message but a yes, right after they were asked for one. */
+const onlyYes = (text: string) => yesWords(text.replace(/[.!।;]/gu, " ")) >= 1;
+
+/** How many words of agreement the text is made of; 0 when it says anything else. */
+function yesWords(text: string, atStart = false): number {
+  const yes = /^[\s,]*(?:yes|yeah|yep|okay|ok|sure|absolutely|definitely|(?:it's |that's |it is |that is |that |this )?(?:still )?(?:fine|good|great|perfect|okay|ok|works)(?: (?:for|with|by) me)?|(?:that's |that is |this is )(?:right|correct)|right|correct|sounds good|all good|agreed|confirmed|done|haa?n|ji|bilkul|theek hai|thik hai|sahi hai|हाँ|हां|जी|बिल्कुल|बिलकुल|(?:अभी भी )?(?:ठीक|सही) है|मंज़ूर है|मंजूर है|पक्का|चलेगा|ஆமாம்|ஆமா|ஆம்|சரி|ஓகே|అవును|సరే|ಹೌದು|ಸರಿ|അതെ|ശരി|হ্যাঁ|ঠিক আছে|हो|चालेल|ठीक आहे)(?![\p{L}\p{M}\p{N}'])/iu;
+  let rest = text.replace(/[’‘]/g, "'");
   let said = 0;
   for (let m = yes.exec(rest); m; m = yes.exec(rest)) {
     rest = rest.slice(m[0].length);
     said += 1;
   }
-  return said >= 2 && /^[\s,]*$/.test(rest);
+  return atStart || /^[\s,]*$/.test(rest) ? said : 0;
 }
 
 /** A clock time in the reply that nobody has mentioned: Kritva never sets one itself. */

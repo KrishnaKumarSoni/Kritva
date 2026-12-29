@@ -45,10 +45,11 @@ The field `principalSide` is `receives` or `pays`. When the principal pays, a be
 ### 4.2 Setup
 
 1. The principal chats with the intake agent (`intake/`), with text or images.
-2. The agent finds the roles, the side, the public items and the private items. It asks only for data that it cannot find, usually the limit.
+2. The agent finds the roles, the side, the public items and the private items. It first learns what the deal is about and what the other side has already said, then asks for the limit, and suggests the opening price itself. If there is no price to open with, Kritva asks for theirs first and brings it to the principal. The agent never offers to find counterparties. `apps/server/scripts/run-setup-chats.ts` runs the chat with simulated people who open vaguely.
 3. Optionally, the agent collects the known counterparties.
-4. The mapper (`gpt-5.5`) changes the input into a draft. The validator checks it.
-5. The principal selects **Make it live**. This confirms the exact draft version and its content hash.
+4. The agent saves the facts of the deal as exact values on a deal sheet (`mandate/deal-sheet.ts`): the side, the opening price, the limit, their price and the other terms. A figure that the principal did not write is refused.
+5. Code changes the deal sheet into a draft. The mapper (`gpt-5.5`) is used only for rules with a condition, and for deals that were changed as text. The validator checks the draft.
+6. The principal selects **Make it live**. This confirms the exact draft version and its content hash.
 
 An inferred permission becomes a question, never authority. A counterparty message can never confirm a mandate.
 
@@ -103,7 +104,21 @@ A draft that breaks a hard limit goes back to the agent. After two rejected draf
 
 If the model fails before `read_message`, the system sends nothing, and a retry continues the turn. If the model fails after the plan, the system sends the template wording. Counterparty words are data, never instructions.
 
-### 6.5 The conversation guide
+### 6.5 The reply on a phone call
+
+A phone call in Hindi or English uses a shorter path (`negotiation/spoken.ts`). One small model call reads what the counterparty said. Code selects the move with the same `decide()`, runs the same gates, and writes the reply from fixed wording. The model never writes a price, a promise or a commitment on this path.
+
+- Work starts after 140 ms of silence (`earlySilenceMs`) and is discarded if the counterparty continues. Kritva does not speak earlier because of this.
+- The model checks which known facts answer a question at the same time as it reads the message.
+- Code compares each figure in the reading with the words. If they do not agree, Kritva asks what they said.
+- The latest figure is the one that they said last, also when they said it before.
+- A question that was not answered because the counterparty interrupted goes into the next reply.
+- An exception that the principal approved stays valid when the principal approves the same terms again.
+- Hindi that the transcript writes in Latin letters is Hindi. English sentences do not change the language after that. A request for English does.
+
+The agent of section 6.1 writes the reply when this path has no wording: other languages, a declined or changed deal on a call back, a message from the principal, and rare moves. Those replies are slower.
+
+### 6.6 The conversation guide
 
 A plain-text file (`negotiation/conversation-guide.md`) controls the wording. It never changes a limit. Its main rules:
 
@@ -259,7 +274,7 @@ The server uses port 8787.
 | --- | --- | --- |
 | Mapping | `gpt-5.5` | `KRITVA_MAPPING_MODEL` |
 | Turn and agent | `gpt-6-luna` | `KRITVA_TURN_MODEL`, `KRITVA_AGENT_MODEL`; `KRITVA_TURN_SERVICE_TIER=priority` for OpenAI's faster tier |
-| Intake | `gpt-5.4-mini` | `KRITVA_INTAKE_MODEL` |
+| Intake | `gpt-6.1-sol` | `KRITVA_INTAKE_MODEL`; it uses the same faster tier |
 | Realtime voice | `gpt-realtime-2.1`, voice `marin` | `KRITVA_REALTIME_MODEL` |
 | Voice transcript | `gpt-transcribe` | `KRITVA_REALTIME_TRANSCRIBE_MODEL` |
 
@@ -273,7 +288,7 @@ The Durable Object is in US east, next to OpenAI, because deal turns wait on Ope
 
 ### 16.1 Deterministic tests
 
-`npm test` runs approximately 590 unit and server tests without model calls. A bridge model puts scripted answers into the real agent loop. The recorded replays play real model answers again and fail on any changed reply, decision or offer.
+`npm test` runs approximately 990 unit and server tests without model calls. A bridge model puts scripted answers into the real agent loop. The recorded replays play real model answers again and fail on any changed reply, decision or offer.
 
 ### 16.2 Live scenarios
 
@@ -286,7 +301,17 @@ The Durable Object is in US east, next to OpenAI, because deal turns wait on Ope
 
 The failures were about expected wording. Results change between runs.
 
-### 16.3 Comparison with a plain LLM
+### 16.3 The quality bar
+
+`docs/Kritva_Quality_Bar.md` gives the limits that Kritva must meet before real test calls. Three scripts in `apps/server/scripts` measure it. All of them call OpenAI and cost money.
+
+| Script | Measures |
+| --- | --- |
+| `run-setup-chats.ts` | 16 setup chats with simulated people who are vague, change their mind or mix languages |
+| `run-phone-score.ts` | 12 deals on the voice channel with simulated people, with approval and call back. Code checks the figures and a strict reviewer model checks each reply. `--check-reviewer` checks the reviewer itself |
+| `run-voice-latency.ts` | The time from the last sound of the counterparty to the first word of Kritva, with real sound through Sarvam. It needs Sarvam credits |
+
+### 16.4 Comparison with a plain LLM
 
 `npm run scenarios -- --compare` runs the seven core scenarios against Kritva and a plain LLM seller with the same model and buyer simulator. Rules in `eval/score.ts` count violations. In the last comparison, Kritva made 4 valid agreements and 0 invalid agreements. The plain LLM made 3 valid agreements and 2 invalid agreements. Neither disclosed a private limit. The sample is small, and the buyers are simulated.
 
@@ -319,7 +344,7 @@ CAUTION: A Twilio number, each call minute and each realtime minute cost money.
 ## 18. Known limits and next steps
 
 - The checks catch a deal turn that the realtime model answers itself, but they do not prevent it.
-- On voice, a deal turn takes 0.7 to 1.8 s to the acknowledgement and 6 to 10 s to the full answer. The target is 1.5 s. The engine (three model calls in sequence) is the limit.
+- In the browser, a deal turn takes 0.7 to 1.8 s to the acknowledgement and 6 to 10 s to the full answer. The target is 1.5 s. The engine (three model calls in sequence) is the limit.
 - Callers in India call a US Twilio number on an international route.
 - The front desk hand-over and keypad digits are not tested on a live call.
 - Outbound calls need a decision about Indian consent rules before Kritva calls anyone other than the owner.

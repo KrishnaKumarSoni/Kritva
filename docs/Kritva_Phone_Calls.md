@@ -440,6 +440,21 @@ Times are medians measured from a Mac in India on the same requests, except hear
 - **Measured whole.** `apps/server/scripts/run-voice-latency.ts` plays a synthetic caller into a call, with the real models and Sarvam, and phones nobody. From the caller's last sound: a thinking sound at 2.0 s, the answer at 4.3 to 4.4 s (7.3 s at worst, over 10 turns). The phone line itself and the Worker's distance from Sarvam come on top.
 - **Tried and not used.** Sarvam's live transcription was no faster than sending the utterance. A shorter reading format saved no time and invented acceptances.
 
+### 17.8 The reply without a second model (2026-12-30)
+
+The three model calls in 17.7 ran one after the other. A reply in Hindi or English now needs one small call, which only reads what they said. Code decides, checks and words the reply (`packages/core/src/negotiation/spoken.ts`), so there is nothing left to write or review.
+
+| From their last sound to Kritva's first word | Typical | Slowest 1 in 20 |
+|---|---|---|
+| 17.7 (2026-12-28) | 4.3 to 4.4 s | 7.3 s at worst |
+| Now, 25 answers a run, three runs | 1.40 to 1.44 s | 1.71 to 1.89 s |
+
+- Measured with real sound, the real models and Sarvam, from a Mac in India. The phone network is not in it, and the Worker's distance to each service is different, so a live call can differ.
+- Hearing and reading start after 0.14 s of silence. When Kritva may speak has not changed: 0.7 s, or up to 1.2 s when they stop mid-sentence.
+- Other languages, a declined or countered call back, a message from the principal, and rare moves still go through the agent and are slower.
+
+`docs/Kritva_Quality_Bar.md` says what must hold before real test calls, and holds the results.
+
 ## 18. Any deal, either side
 
 Calls after the first demo broke on deals other than the prepared one. These rules now hold for any item or service, whether the principal sells or buys. Tests: `packages/core/test/unit/any-deal.test.ts` and `amounts.test.ts`.

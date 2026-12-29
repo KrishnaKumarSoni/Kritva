@@ -6,14 +6,14 @@
 import { openSql, type SqlDatabase, type SqlSource } from "../record/sql.ts";
 import type { LibraryInput } from "../mandate/library.ts";
 
-/** What the intake agent has gathered, item by item. */
+/** What the intake agent has gathered, item by item, in the order it asks. Labels hold for whoever pays and whoever is paid. */
 export const CHECKLIST_ITEMS = [
   { id: "subject", label: "What it's about", required: true },
-  { id: "specifics", label: "What they'll ask about", required: true },
   { id: "roles", label: "Who you're dealing with", required: true },
-  { id: "opening", label: "Your asking terms", required: true },
+  { id: "specifics", label: "The details that matter", required: true },
+  { id: "limit", label: "Your private limit", required: true },
+  { id: "opening", label: "The opening price", required: true },
   { id: "logistics", label: "Where and when", required: true },
-  { id: "limit", label: "How far you'll go", required: true },
   { id: "authority", label: "When to check with you", required: true },
 ] as const;
 
@@ -71,6 +71,8 @@ export interface IntakeConversation {
    * moved to its counterparty list. Numbers stay here and on that list, never in the brief.
    */
   pendingCounterparties?: IntakeCounterparty[];
+  /** Why the last reply needed a second pass, if it did. For checking quality; never shown. */
+  secondLook?: string | null;
 }
 
 export interface IntakeCounterparty {

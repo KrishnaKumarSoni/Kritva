@@ -15,7 +15,7 @@ import {
 } from "@kritva/core";
 import { createApp } from "../src/app.ts";
 import { loadConfirmedMandates, loadExamples, loadListings } from "../src/main-helpers.ts";
-import { RealtimeCall, realtimeSettingsFromEnv, scriptLanguage, spokenAmounts, type RealtimeConnector, type RealtimeEvent, type RealtimeLink } from "../src/realtime-voice.ts";
+import { heardLanguage, RealtimeCall, realtimeSettingsFromEnv, scriptLanguage, spokenAmounts, type RealtimeConnector, type RealtimeEvent, type RealtimeLink } from "../src/realtime-voice.ts";
 
 const CASES = resolve(import.meta.dirname, "../../../cases");
 
@@ -579,5 +579,18 @@ describe("Realtime voice: wait fillers stay fillers", () => {
     await new Promise((r) => setTimeout(r, 30));
     expect(cancels(t.link)).toEqual([]);
     call.close();
+  });
+});
+
+describe("the language they spoke", () => {
+  it("is Hindi when Hindi was written down in Latin letters", () => {
+    expect(heardLanguage("Haan, boliye ji, main 7.2 lakh bol raha hoon, unki maximum kya hai?", "hi")).toBe("hi");
+    expect(heardLanguage("Thoda kam karo na, itna zyada kyun hai?", "en")).toBe("hi");
+  });
+
+  it("is still English for English sentences, and when they ask for English", () => {
+    expect(heardLanguage("I can do it for twenty eight thousand, no less.", "hi")).toBe("en");
+    expect(heardLanguage("Aap English mein baat karo please, theek hai?", "hi", true)).toBe("en");
+    expect(heardLanguage("English nahi aati mujhe, Hindi mein bolo.", "en")).toBe("hi");
   });
 });

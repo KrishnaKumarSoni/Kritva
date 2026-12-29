@@ -43,6 +43,7 @@ describe("Negotiation log", () => {
     expect(rows[1]).toMatchObject({ origin: "test", counterparty: null, status: "active", messages: 0, calls: { count: 0, seconds: 0 }, live: false, mandate: { title } });
     expect(rows[0]).toMatchObject({ origin: "phone_in", channels: ["phone"], calls: { count: 1 } });
     // Nothing about a phone number reaches the log.
-    expect(JSON.stringify(rows)).not.toMatch(/\+?\d{10,}/);
+    // Random IDs can hold ten digits in a row; they are not numbers anyone can call.
+    expect(JSON.stringify(rows).replace(/\b[a-z]+_[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/g, "id")).not.toMatch(/\+?\d{10,}/);
   });
 });

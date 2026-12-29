@@ -3,31 +3,43 @@
  * hearing and voice, and nobody phoned. A synthetic caller's lines are played into a StreamCall as a phone
  * line would send them (20 ms frames, in real time), and the wait is measured from their last sound to
  * Kritva's first word. The line itself, and the distance from the Worker to Sarvam, come on top.
+ * Five different deals are called at once, so the typical wait and the slowest 1 in 20 stand on enough turns.
  *
  *   node --env-file=.env apps/server/scripts/run-voice-latency.ts
  */
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { createAgentFromEnv, createTurnLlmFromEnv, NegotiationEngine, NegotiationRecord, SqliteRecordBackend } from "@kritva/core";
-import { loadConfirmedMandates, loadDefaultGuidance } from "../src/main-helpers.ts";
+import { createAgentFromEnv, createSpokenLlmFromEnv, createTurnLlmFromEnv, NegotiationEngine, NegotiationRecord, SqliteRecordBackend } from "@kritva/core";
+import { loadDefaultGuidance } from "../src/main-helpers.ts";
 import { toBase64, VoiceStream } from "../src/phone/audio.ts";
 import { sarvamFromEnv, SarvamSpeech } from "../src/phone/sarvam.ts";
 import { StreamCall } from "../src/phone/stream-call.ts";
+import { CALL_DEALS, liveDeal, type CallDeal } from "./call-deals.ts";
 
-const LINES = ["हाँ जी, बोलिए, अभी बात कर सकता हूँ।", "बीस हज़ार तो बहुत ज़्यादा है, सोलह हज़ार में दे दो।", "थोड़ा और कम करो, सत्रह हज़ार पाँच सौ ठीक रहेगा?", "अच्छा ये बताओ, mattress भी साथ में मिलेगा क्या?", "ठीक है, अठारह हज़ार पाँच सौ final करते हैं।"];
 
 const root = resolve(import.meta.dirname, "../../..");
 const settings = sarvamFromEnv();
 if (!settings) throw new Error("SARVAM_API_KEY is not set.");
 const speech = new SarvamSpeech(settings);
 const caller = new SarvamSpeech({ ...settings, ttsModel: "bulbul:v3", speaker: "rahul", others: null });
-const voices = await Promise.all(LINES.map((text) => new VoiceStream(() => caller.speak(text, "hi", 8000)).all()));
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** Trailing quiet in the caller's clip is part of the wait, so it is cut. */
+const trimmed = (pcm: Uint8Array) => {
+  let end = pcm.byteLength;
+  const samples = new Int16Array(pcm.buffer.slice(pcm.byteOffset, pcm.byteOffset + (pcm.byteLength & ~1)));
+  for (let i = samples.length - 1; i > 0 && Math.abs(samples[i]!) < 600; i -= 1) end = i * 2;
+  return pcm.subarray(0, end & ~1);
+};
 
+async function timed(deal: CallDeal): Promise<{ firsts: number[]; waits: number[]; missed: number; out: string[] }> {
+const out: string[] = [`# ${deal.name}`];
+let missed = 0;
+const voices: Uint8Array[] = [];
+for (const text of deal.lines!) voices.push(await new VoiceStream(() => caller.speak(text, deal.language, 8000)).all());
 const record = new NegotiationRecord(new SqliteRecordBackend(join(mkdtempSync(join(tmpdir(), "kritva-latency-")), "db.sqlite")));
-const engine = new NegotiationEngine({ record, llm: createTurnLlmFromEnv(), ...createAgentFromEnv(), locale: "en-IN", guidance: loadDefaultGuidance(root) });
-const entry = loadConfirmedMandates(join(root, "cases")).find((m) => m.mandate.caseId === "bed-sale") ?? loadConfirmedMandates(join(root, "cases"))[0]!;
-const session = await record.startSession({ mandate: entry.mandate });
+const engine = new NegotiationEngine({ record, llm: createTurnLlmFromEnv(), ...createAgentFromEnv(), spoken: createSpokenLlmFromEnv(), locale: "en-IN", guidance: loadDefaultGuidance(root) });
+const session = await record.startSession({ mandate: await liveDeal(deal) });
 if (!session.ok) throw new Error("The session did not start.");
 const sessionId = session.session.id;
 
@@ -38,8 +50,8 @@ let checkpoint: string | null = null;
 let settledAt = 0;
 let played: string | null = null;
 const call = new StreamCall({
-  engine, record, sessionId, speech, direction: "inbound", settings: { idleMs: 60_000, maxCallMs: 170_000 },
-  log: (entry) => ["vobiz_turn", "vobiz_turn_failed", "vobiz_transcribe_failed", "vobiz_speak_failed", "vobiz_speak_retry"].includes(String(entry.kind)) && console.log("   ", JSON.stringify({ ...entry, sessionId: undefined })),
+  engine, record, sessionId, speech, direction: "outbound", settings: { idleMs: 60_000, maxCallMs: 170_000 },
+  log: (entry) => ["vobiz_turn", "vobiz_turn_failed", "vobiz_transcribe_failed", "vobiz_speak_failed", "vobiz_speak_retry"].includes(String(entry.kind)) && out.push("   ", JSON.stringify({ ...entry, sessionId: undefined })),
   socket: {
     close: () => undefined,
     send: (raw) => {
@@ -61,7 +73,6 @@ const call = new StreamCall({
     },
   },
 });
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** The line's clock: a frame every 20 ms, their voice or silence. */
 let voice: Uint8Array | null = null;
 let at = 0;
@@ -79,13 +90,6 @@ const line = setInterval(() => {
     void call.message(JSON.stringify({ event: "media", media: { track: "inbound", payload: toBase64(frame.byteLength === 320 ? frame : new Uint8Array(320)) } }));
   }
 }, 5);
-/** Trailing quiet in the caller's clip is part of the wait, so it is cut. */
-const trimmed = (pcm: Uint8Array) => {
-  let end = pcm.byteLength;
-  const samples = new Int16Array(pcm.buffer.slice(pcm.byteOffset, pcm.byteOffset + (pcm.byteLength & ~1)));
-  for (let i = samples.length - 1; i > 0 && Math.abs(samples[i]!) < 600; i -= 1) end = i * 2;
-  return pcm.subarray(0, end & ~1);
-};
 const messages = async () => (await record.context(sessionId)).events.filter((e) => e.type === "message" && (e.payload as { direction: string }).direction === "outbound");
 const heard = async (count: number) => {
   const until = Date.now() + 30_000;
@@ -108,17 +112,28 @@ for (const [i, pcm] of voices.entries()) {
   const after = sounds.slice(before);
   const reply = ((await messages()).at(-1)!.payload as { text: string }).text;
   const inbound = (await record.context(sessionId)).events.findLast((e) => e.type === "message" && (e.payload as { direction: string }).direction === "inbound");
-  if (after.length === 0) {
-    console.log(`${i + 1}. no answer`);
+  if (after.length === 0 || !inbound) {
+    out.push(`${i + 1}. no answer`);
+    missed += 1;
     continue;
   }
   firsts.push(after[0]! - from);
   waits.push(after.at(-1)! - from);
-  console.log(`${i + 1}. heard "${(inbound?.payload as { text: string }).text}"\n   first sound ${((after[0]! - from) / 1000).toFixed(1)} s, answer ${((after.at(-1)! - from) / 1000).toFixed(1)} s: ${reply}`);
+  out.push(`${i + 1}. heard "${(inbound?.payload as { text: string }).text}"\n   first sound ${((after[0]! - from) / 1000).toFixed(1)} s, answer ${((after.at(-1)! - from) / 1000).toFixed(1)} s: ${reply}`);
   if (call.closed) break;
 }
 clearInterval(line);
 await call.end("server");
-const middle = (list: number[]) => (list.toSorted((a, b) => a - b)[Math.floor(list.length / 2)]! / 1000).toFixed(1);
-console.log(`Typical: first sound ${middle(firsts)} s, answer ${middle(waits)} s after they stop. Longest answer ${(Math.max(...waits) / 1000).toFixed(1)} s.`);
+return { firsts, waits, missed, out };
+}
+
+const runs = await Promise.all(CALL_DEALS.filter((d) => d.lines).map(async (deal, i) => {
+  await sleep(i * 400);
+  return timed(deal);
+}));
+for (const run of runs) console.log(run.out.join("\n"), "\n");
+const at = (list: number[], share: number) => (list.toSorted((a, b) => a - b)[Math.min(list.length - 1, Math.floor(list.length * share))]! / 1000).toFixed(2);
+const firsts = runs.flatMap((r) => r.firsts);
+const waits = runs.flatMap((r) => r.waits);
+console.log(`${waits.length} answers. From their last sound to the real answer: typical ${at(waits, 0.5)} s, slowest 1 in 20 ${at(waits, 0.95)} s, longest ${at(waits, 1)} s. To any first sound: typical ${at(firsts, 0.5)} s. No answer: ${runs.reduce((n, r) => n + r.missed, 0)}.`);
 process.exit(0);
