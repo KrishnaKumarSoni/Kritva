@@ -447,10 +447,13 @@ The three model calls in 17.7 ran one after the other. A reply in Hindi or Engli
 | From their last sound to Kritva's first word | Typical | Slowest 1 in 20 |
 |---|---|---|
 | 17.7 (2026-12-28) | 4.3 to 4.4 s | 7.3 s at worst |
-| Now, 25 answers a run, three runs | 1.40 to 1.44 s | 1.71 to 1.89 s |
+| Now, 25 answers a run, two runs | 1.32 to 1.38 s | 1.53 to 1.75 s |
 
 - Measured with real sound, the real models and Sarvam, from a Mac in India. The phone network is not in it, and the Worker's distance to each service is different, so a live call can differ.
 - Hearing and reading start after 0.14 s of silence. When Kritva may speak has not changed: 0.7 s, or up to 1.2 s when they stop mid-sentence.
+- **Backup requests.** Now and then a service stalls: one answer took 15.9 s. Hearing, reading and speaking each send another request when the first is late (after 1.0, 1.4 and 1.0 s), or at once when it fails. The first answer counts, and the others are cancelled (`packages/core/src/llm/hedged.ts`). All three give up after 6 s.
+- **Prepared lines are checked.** The lines written before a call are read back against the deal. One that swaps who does what is written again, and dropped if it is still wrong.
+- **Something added while the principal decides** ("parts are extra") goes on the approval request, so the principal sees it before saying yes.
 - Other languages, a declined or countered call back, a message from the principal, and rare moves still go through the agent and are slower.
 
 `docs/Kritva_Quality_Bar.md` says what must hold before real test calls, and holds the results.

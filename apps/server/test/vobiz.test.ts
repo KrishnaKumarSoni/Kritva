@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 import { Hono } from "hono";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { rms16, sentences, stripWav, VoiceStream, wav16 } from "../src/phone/audio.ts";
 import { StreamCall } from "../src/phone/stream-call.ts";
 import { streamXml, vobizSettingsFromEnv, vobizSignatureValid, type VobizCalls, type VobizSettings } from "../src/phone/vobiz.ts";
@@ -647,6 +647,31 @@ describe("A short wait (StreamCall)", () => {
   it("keeps whole samples when the audio arrives in uneven pieces", async () => {
     const all = await new VoiceStream(async function* () { yield new Uint8Array([1, 2, 3]); yield new Uint8Array([4, 5]); yield new Uint8Array([6, 7]); }).all();
     expect([...all]).toEqual([1, 2, 3, 4, 5, 6]);
+  });
+});
+
+describe("a stalled Sarvam request", () => {
+  it("is overtaken by a backup, for hearing and for speaking", async () => {
+    vi.useFakeTimers();
+    const real = globalThis.fetch;
+    const sent: string[] = [];
+    globalThis.fetch = ((url: string) => {
+      sent.push(url);
+      if (sent.filter((u) => u === url).length === 1) return new Promise(() => undefined);
+      return Promise.resolve(url.endsWith("speech-to-text") ? Response.json({ transcript: "हाँ", language_code: "hi-IN" }) : new Response(new Uint8Array([1, 2, 3, 4])));
+    }) as never;
+    try {
+      const voice = new SarvamSpeech(sarvamFromEnv({ SARVAM_API_KEY: "k" })!);
+      const heard = voice.transcribe(new Uint8Array(320), 8000);
+      const said = (async () => { const out: number[] = []; for await (const chunk of voice.speak("x", "hi", 8000)) out.push(...chunk); return out; })();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await heard).toEqual({ text: "हाँ", language: "hi" });
+      expect(await said).toEqual([1, 2, 3, 4]);
+      expect(sent).toHaveLength(4);
+    } finally {
+      globalThis.fetch = real;
+      vi.useRealTimers();
+    }
   });
 });
 

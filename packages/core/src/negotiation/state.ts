@@ -103,7 +103,7 @@ export interface NegotiationState {
   lastProposed: StatedOffer | null;
   /** The latest complete terms the agent stated for confirmation. */
   pendingFinal: StatedOffer | null;
-  pendingApproval: { requestId: string; offerId: string; termsHash: string; acceptanceId: string | null; purpose: "acceptance" | "exception"; breachedRuleIds: string[]; requestedAction: string; openRequests: string[] } | null;
+  pendingApproval: { requestId: string; offerId: string; termsHash: string; /** What is up for approval. */ terms: OfferTerm[]; acceptanceId: string | null; purpose: "acceptance" | "exception"; breachedRuleIds: string[]; requestedAction: string; openRequests: string[] } | null;
   /** Every principal decision on an approval request, with the exact terms and revision it covers. */
   approvals: Array<{ requestId: string; responseId: string; offerId: string; termsHash: string; mandateRevision: number; purpose: "acceptance" | "exception"; breachedRuleIds: string[]; decision: "approved" | "rejected" | "countered" }>;
   /** What following up on a pending offer needs, and where the follow-up stands. */
@@ -373,6 +373,7 @@ export function projectState(ctx: SessionContext): NegotiationState {
           requestId: e.id,
           offerId: p.offerId,
           termsHash: p.termsHash,
+          terms: ctx.offerTerms(p.offerId)?.terms ?? [],
           acceptanceId: p.acceptanceId,
           purpose: p.purpose ?? "acceptance",
           breachedRuleIds: p.breachedRuleIds ?? [],

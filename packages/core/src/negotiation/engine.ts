@@ -11,7 +11,7 @@ import { hashTerms, type Actor, type Channel, type NewEvent, type OfferTerm, typ
 import { newEventId, type NegotiationRecord } from "../record/store.ts";
 import type { DealGroups } from "../record/groups.ts";
 import { composeBrief, EXACT_TERMS_SLOT, REPLY_SCHEMA, REWORD_PROMPT, theirLanguage } from "./compose.ts";
-import { answerableFacts, CALL_LINES_PROMPT, callLinesRequest, expandReading, factChecks, type FactMatch, type FactMatches, joinLines, moodOf, type PriceChoice, priceForOurTerms, readCallLines, SPOKEN_READ_PROMPT, spokenReadRequest, spokenReply, spokenWho, stillAsked, termStatements, type SpokenAsk, type SpokenLine } from "./spoken.ts";
+import { answerableFacts, CALL_LINES_PROMPT, callLinesCheck, callLinesRequest, expandReading, factChecks, type FactMatch, type FactMatches, joinLines, moodOf, type PriceChoice, priceForOurTerms, readCallLines, SPOKEN_READ_PROMPT, spokenReadRequest, spokenReply, spokenWho, stillAsked, termStatements, type SpokenAsk, type SpokenLine } from "./spoken.ts";
 import { interpretRequest, readInterpretation, type FulfillmentTerms, type InterpretInput } from "./interpret.ts";
 import { user, type Model, type ModelSettings } from "@openai/agents";
 import { eventItem, historyItems, readingContextItem, runNegotiator, StructuredLlmAgentModel, type AgentConfig, type SendOutcome } from "../agent/negotiator.ts";
@@ -20,6 +20,7 @@ import { checkProposal, type DealCheck } from "../dealspace/check.ts";
 import type { ConfirmedMandate } from "../schema/records.ts";
 import { projectCounterparty, type CounterpartyModel } from "../counterparty/model.ts";
 import { prepareQuestions } from "../counterparty/questions.ts";
+import { hedged } from "../llm/hedged.ts";
 import { gateTerms, gateWording, type GateResult } from "../governance/gate.ts";
 import { normalizeForQuoteMatch, quoteAppearsIn } from "../schema/quotes.ts";
 import { languageCheck } from "../governance/language-check.ts";
@@ -444,7 +445,7 @@ export class NegotiationEngine {
         const quick = this.#quickReading(sessionId, readingInput);
         const heard = await quick.reading.catch(() => null);
         if (heard) {
-          const { reading: full, asks: now, onlyNextStep, asksForLess, toldToAsk, doubted, choices } = expandReading(before.view, heard, quick.facts, currentMessage, await quick.matches(), before.askHistory);
+          const { reading: full, asks: now, onlyNextStep, asksForLess, toldToAsk, wantsNow, doubted, choices } = expandReading(before.view, heard, quick.facts, currentMessage, await quick.matches(heard), before.askHistory, conversation.filter((m) => m.speaker === "counterparty" && m.text !== currentMessage).map((m) => m.text));
           // "Shall I take it to them?" "Yes, please check with them": when the principal still has to say yes, that is one.
           yesAndGoAhead = onlyNextStep && startsWithYes(currentMessage, before.view.acceptRequiresApproval && !(before.pendingFinal && approvedFor(before, before.pendingFinal.termsHash)));
           if (choices.length > 0) this.#choices.set(sessionId, choices);
@@ -454,7 +455,7 @@ export class NegotiationEngine {
           const earlier = this.#asked.get(sessionId);
           const asks = [...(earlier?.unheard && earlier.singly === quick.singly ? stillAsked(earlier.asks, now) : []), ...now];
           this.#asked.set(sessionId, { asks, singly: quick.singly, unheard: false });
-          worded = await this.#sayPlanned(writes, turn.planned!.drafting, { asks, singly: quick.singly, asksForLess, toldToAsk, doubted, mood: moodOf(before.view, turn.ctx!.interp), language: input.language ?? null }, agent);
+          worded = await this.#sayPlanned(writes, turn.planned!.drafting, { asks, singly: quick.singly, asksForLess, toldToAsk, wantsNow, doubted, mood: moodOf(before.view, turn.ctx!.interp), language: input.language ?? null }, agent);
           worded ??= await this.#speak(writes, turn.planned!.drafting, agent, "Their latest message has been read and the move is decided. Word this reply to it.");
         }
       }
@@ -549,11 +550,13 @@ export class NegotiationEngine {
       .then(({ json }) => { matches.push(...check.read(json)); back += 1; }, () => undefined)));
     const quick: QuickReading = {
       content, facts, singly: ready !== undefined,
-      matches: async () => {
+      matches: async (heard) => {
         await Promise.race([checks, new Promise((done) => setTimeout(done, FACT_CHECK_GRACE_MS))]);
+        // About to say she does not know: worth a moment more, since a check may still find that she does.
+        if (matches.every((m) => m.fact === null) && asksUnknown(heard)) await Promise.race([checks, new Promise((done) => setTimeout(done, BEFORE_NOT_KNOWING_MS))]);
         return { matches: [...matches], complete: back > 0 && back === factChecks(input.message, facts).length };
       },
-      reading: hedged(async (signal) => (await llm.generate({ purpose: "spoken_reading", system: SPOKEN_READ_PROMPT, messages: [{ role: "user", content }], schema: { name: "kritva_spoken_reading", jsonSchema: schema }, signal })).json),
+      reading: hedged(async (signal) => (await llm.generate({ purpose: "spoken_reading", system: SPOKEN_READ_PROMPT, messages: [{ role: "user", content }], schema: { name: "kritva_spoken_reading", jsonSchema: schema }, signal })).json, READING_STARTS),
     };
     // Read ahead and perhaps never used: a failure is dealt with by the turn that uses it.
     quick.reading.catch(() => { if (this.#quick.get(sessionId) === quick) this.#quick.delete(sessionId); });
@@ -577,8 +580,24 @@ export class NegotiationEngine {
     if (earlier) return earlier;
     const made = (async (): Promise<CallLines> => {
       if (statements.length === 0) return { facts: [], statements: new Map(), terms: new Map() };
-      const { json } = await llm.generate({ purpose: "call_lines", system: CALL_LINES_PROMPT, messages: [{ role: "user", content }], schema: { name: "kritva_call_lines", jsonSchema: schema } });
-      const lines = readCallLines(json, statements);
+      const write = async () => readCallLines((await llm.generate({ purpose: "call_lines", system: CALL_LINES_PROMPT, messages: [{ role: "user", content }], schema: { name: "kritva_call_lines", jsonSchema: schema } })).json, statements);
+      // A line that turns the deal round ("we want one built" for the one who builds it) is worse than none: each is read back against its statement.
+      const wrong = async (lines: Map<number, SpokenLine[]>) => {
+        const check = callLinesCheck(view, statements, lines);
+        const { json } = await llm.generate({ purpose: "call_lines_check", system: check.system, messages: [{ role: "user", content: check.content }], schema: { name: "kritva_call_lines_check", jsonSchema: check.schema } });
+        return check.read(json);
+      };
+      const lines = await write();
+      const bad = await wrong(lines);
+      if (bad.length > 0) {
+        const again = await write();
+        const still = new Set(await wrong(again));
+        for (const number of bad) {
+          const better = still.has(number) ? undefined : again.get(number);
+          if (better) lines.set(number, better);
+          else lines.delete(number);
+        }
+      }
       const ready: CallLines = {
         facts: facts.flatMap((_, i) => lines.get(i + 1) ?? []),
         statements: new Map(facts.flatMap((_, i) => (lines.has(i + 1) ? [[i + 1, joinLines(lines.get(i + 1)!)] as const] : []))),
@@ -594,7 +613,7 @@ export class NegotiationEngine {
   }
 
   /** The planned move in words code has ready, held to the same checks as any reply; null when it has none that pass. */
-  async #sayPlanned(writes: Writer, d: Drafting, heard: { asks: SpokenAsk[]; singly?: boolean; asksForLess: boolean; toldToAsk?: boolean; doubted?: boolean; mood: ReturnType<typeof moodOf>; language: string | null }, agent: Actor): Promise<{ text: string; question: string | null } | null> {
+  async #sayPlanned(writes: Writer, d: Drafting, heard: { asks: SpokenAsk[]; singly?: boolean; asksForLess: boolean; toldToAsk?: boolean; wantsNow?: string[]; doubted?: boolean; mood: ReturnType<typeof moodOf>; language: string | null }, agent: Actor): Promise<{ text: string; question: string | null } | null> {
     const { language } = heard;
     if (language !== "hi" && language !== "en") return null;
     const { state, plan } = d;
@@ -604,7 +623,7 @@ export class NegotiationEngine {
     const lines = await Promise.race([this.#callLines(state.view).catch(() => none), new Promise<CallLines>((r) => setTimeout(() => r(none), needsLines ? 1_200 : 0))]);
     const reply = spokenReply({
       view: state.view, plan, language, who: spokenWho(state.view, d.publicPrincipalName, language), named: Boolean(d.publicPrincipalName), subject: d.subject,
-      theirFigure: state.counterpartyAmounts.at(-1) ?? plan.statedBudget ?? state.counterpartySaidAmounts.findLast((a) => !state.askHistory.includes(a) && state.currentAsk !== null && a >= state.currentAsk / 5 && a <= state.currentAsk * 5) ?? null, price: state.currentAsk, ourFigures: state.askHistory, asksForLess: heard.asksForLess, toldToAsk: heard.toldToAsk === true, doubted: heard.doubted === true,
+      theirFigure: state.counterpartyAmounts.at(-1) ?? plan.statedBudget ?? state.counterpartySaidAmounts.findLast((a) => !state.askHistory.includes(a) && state.currentAsk !== null && a >= state.currentAsk / 5 && a <= state.currentAsk * 5) ?? null, price: state.currentAsk, ourFigures: state.askHistory, asksForLess: heard.asksForLess, toldToAsk: heard.toldToAsk === true, wantsNow: heard.wantsNow ?? [], doubted: heard.doubted === true,
       said: d.conversation.filter((m) => m.speaker === "agent").map((m) => m.text), asks: heard.asks, facts: heard.singly ? new Map(lines.facts.map((l, i) => [i + 1, l] as const)) : lines.statements, terms: lines.terms, mood: heard.mood, byPhone: state.onlyByPhone, locale: this.#locale,
     });
     if (!reply) return null;
@@ -932,6 +951,16 @@ export class NegotiationEngine {
         await this.#recordCheck(writes, state, offerId, plan.offer.terms, checkProposal(state.space, plan.offer.terms), [], agent);
       }
       offerIds.push(offerId);
+    }
+
+    const waiting = plan.move === "await_approval" && state.status === "awaiting_approval" ? state.pendingApproval : null;
+    if (waiting && plan.openRequests?.length) {
+      const { openRequests = [] } = openRequestsOf(state, plan);
+      const all = [...new Set([...waiting.openRequests, ...openRequests])];
+      // Asked again with what they added: the request the principal has open no longer says all of it.
+      if (all.length > waiting.openRequests.length) {
+        await writes.put({ id: newEventId(), type: "approval_requested", channel: null, payload: { offerId: waiting.offerId, termsHash: waiting.termsHash, mandateRevision: state.mandateRevision, acceptanceId: waiting.acceptanceId, purpose: waiting.purpose, breachedRuleIds: waiting.breachedRuleIds, ...(waiting.requestedAction ? { requestedAction: waiting.requestedAction } : {}), openRequests: all.slice(0, 20) } }, agent);
+      }
     }
 
     if ((plan.move === "request_approval" || plan.move === "confirm_agreement") && plan.acceptanceOf) {
@@ -1984,23 +2013,23 @@ interface QuickReading {
   singly: boolean;
   reading: Promise<unknown>;
   /** Questions a known fact answers, as far as the checks beside the reading have come. */
-  matches: () => Promise<FactMatches>;
+  matches: (heard: unknown) => Promise<FactMatches>;
 }
 /** How long a finished reading waits for the checks that ran beside it. */
 const FACT_CHECK_GRACE_MS = 250;
+/** How much longer when the reading found a question about the deal and no fact for it. */
+const BEFORE_NOT_KNOWING_MS = 600;
+const asksUnknown = (heard: unknown) => {
+  const found = (heard as { found?: unknown } | null)?.found;
+  return Array.isArray(found) && found.some((f: Record<string, unknown> | null) => f?.kind === "asks" && f.topic === "deal" && f.term === null && f.fact === null);
+};
 
 /**
  * The same small question takes a model anywhere from half a second to more than one, and now and then many.
- * On a call it is asked twice at once and the first answer counts, so one slow answer is not a silence.
+ * On a call it is asked twice at once and the first answer counts. Two sent together can stall together, so
+ * two more follow.
  */
-async function hedged<T>(call: (signal: AbortSignal) => Promise<T>): Promise<T> {
-  const stop = new AbortController();
-  try {
-    return await Promise.any([call(stop.signal), call(stop.signal)]);
-  } finally {
-    stop.abort();
-  }
-}
+const READING_STARTS = { starts: [0, 0, 1_400, 2_800], timeoutMs: 6_000 };
 
 type Conversation = Array<{ speaker: "agent" | "counterparty"; text: string }>;
 

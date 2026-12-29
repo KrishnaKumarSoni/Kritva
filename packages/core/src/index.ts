@@ -45,6 +45,7 @@ export { buildDealSpace, termEntry, type DealSpace, type TermEntry, type TermKin
 export { checkProposal, applicableLimit, sameValue, type DealCheck, type Finding, type CheckResult } from "./dealspace/check.ts";
 export { fitsNow } from "./negotiation/state.ts";
 export { readAuthority, type Authority, type Mode } from "./governance/authority.ts";
+export { hedged, type HedgeOptions } from "./llm/hedged.ts";
 export { typedHindi } from "./negotiation/compose.ts";
 export { gateTerms, gateWording, type GateResult, type GateDecision } from "./governance/gate.ts";
 export { checkClaims } from "./governance/claims.ts";

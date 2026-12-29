@@ -4,6 +4,7 @@
  * and speaks: what Kritva says is always the negotiation engine's recorded, checked text.
  * https://docs.sarvam.ai/api-reference-docs
  */
+import { hedged } from "@kritva/core";
 import { stripWav, wav16 } from "./audio.ts";
 
 export interface SarvamSettings {
@@ -38,6 +39,17 @@ export function sarvamFromEnv(env: NodeJS.ProcessEnv = process.env): SarvamSetti
   };
 }
 
+/** Hearing takes about 0.4 s and the first sound of a line about 0.3 s. A late one gets a backup beside it. */
+const HEARING = { starts: [0, 1_000, 2_200], timeoutMs: 6_000 };
+const SPEAKING = { starts: [0, 1_000, 2_200], timeoutMs: 6_000 };
+/** A voice that stops halfway through a line has stalled. */
+const STALLED_MS = 6_000;
+
+function within<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout>;
+  return Promise.race([promise, new Promise<T>((_, reject) => { timer = setTimeout(() => reject(new Error("Sarvam text-to-speech stalled.")), ms); })]).finally(() => clearTimeout(timer));
+}
+
 /** What a call needs from speech: hear an utterance, speak a line. Tests pass a fake. */
 export interface PhoneSpeech {
   /** Text of one utterance (16-bit mono PCM) and the language it was spoken in (ISO 639-1), if known. With a language, it is heard as that language. */
@@ -58,15 +70,18 @@ export class SarvamSpeech implements PhoneSpeech {
   }
 
   async transcribe(pcm: Uint8Array, sampleRate: number, language?: string) {
-    const form = new FormData();
-    form.set("file", new Blob([wav16(pcm, sampleRate) as Uint8Array<ArrayBuffer>], { type: "audio/wav" }), "utterance.wav");
-    form.set("model", this.#s.sttModel);
-    // "unknown" detects the language per utterance, so a caller can switch between Hindi and English freely.
-    form.set("language_code", language && LANGUAGES.has(language) ? `${language}-IN` : "unknown");
-    if (this.#s.sttModel.startsWith("saaras")) form.set("mode", "codemix");
-    const res = await fetch(`${this.#base}/speech-to-text`, { method: "POST", headers: { "api-subscription-key": this.#s.apiKey }, body: form, signal: AbortSignal.timeout(15_000) });
-    const body = (await res.json().catch(() => ({}))) as { transcript?: string; language_code?: string | null; error?: { message?: string } };
-    if (!res.ok) throw new Error(`Sarvam speech-to-text failed (${res.status}): ${body.error?.message?.slice(0, 200) ?? ""}`);
+    const body = await hedged(async (signal) => {
+      const form = new FormData();
+      form.set("file", new Blob([wav16(pcm, sampleRate) as Uint8Array<ArrayBuffer>], { type: "audio/wav" }), "utterance.wav");
+      form.set("model", this.#s.sttModel);
+      // "unknown" detects the language per utterance, so a caller can switch between Hindi and English freely.
+      form.set("language_code", language && LANGUAGES.has(language) ? `${language}-IN` : "unknown");
+      if (this.#s.sttModel.startsWith("saaras")) form.set("mode", "codemix");
+      const res = await fetch(`${this.#base}/speech-to-text`, { method: "POST", headers: { "api-subscription-key": this.#s.apiKey }, body: form, signal });
+      const answer = (await res.json().catch(() => ({}))) as { transcript?: string; language_code?: string | null; error?: { message?: string } };
+      if (!res.ok) throw new Error(`Sarvam speech-to-text failed (${res.status}): ${answer.error?.message?.slice(0, 200) ?? ""}`);
+      return answer;
+    }, HEARING);
     const detected = body.language_code?.split("-")[0]?.toLowerCase() ?? null;
     return { text: (body.transcript ?? "").trim(), language: detected && LANGUAGES.has(detected) ? detected : null };
   }
@@ -74,28 +89,38 @@ export class SarvamSpeech implements PhoneSpeech {
   /** Streamed: the first sound arrives in about 0.2 s, where the whole clip takes about 1 s. */
   async *speak(text: string, language: string, sampleRate: number) {
     const voice = language === "hi" || language === "en" ? this.#s : (this.#s.others ?? this.#s);
-    const res = await fetch(`${this.#base}/text-to-speech/stream`, {
-      method: "POST",
-      headers: { "api-subscription-key": this.#s.apiKey, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        text,
-        language_code: `${LANGUAGES.has(language) ? language : "en"}-IN`,
-        model: voice.ttsModel,
-        speaker: voice.speaker,
-        pace: this.#s.pace,
-        speech_sample_rate: sampleRate,
-        output_audio_codec: "linear16",
-      }),
-      signal: AbortSignal.timeout(20_000),
-    });
-    if (!res.ok || !res.body) {
-      const body = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
-      throw new Error(`Sarvam text-to-speech failed (${res.status}): ${body.error?.message?.slice(0, 200) ?? "no audio"}`);
-    }
+    const stream = await hedged(async (signal) => {
+      const res = await fetch(`${this.#base}/text-to-speech/stream`, {
+        method: "POST",
+        headers: { "api-subscription-key": this.#s.apiKey, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text,
+          language_code: `${LANGUAGES.has(language) ? language : "en"}-IN`,
+          model: voice.ttsModel,
+          speaker: voice.speaker,
+          pace: this.#s.pace,
+          speech_sample_rate: sampleRate,
+          output_audio_codec: "linear16",
+        }),
+        signal,
+      });
+      if (!res.ok || !res.body) {
+        const body = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
+        throw new Error(`Sarvam text-to-speech failed (${res.status}): ${body.error?.message?.slice(0, 200) ?? "no audio"}`);
+      }
+      // Answered means the first sound is here, not only the reply's headers.
+      const chunks = (res.body as unknown as AsyncIterable<Uint8Array>)[Symbol.asyncIterator]();
+      return { chunks, start: await chunks.next() };
+    }, SPEAKING);
     let first = true;
-    for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
-      yield first ? stripWav(chunk) : chunk;
-      first = false;
+    try {
+      for (let next = stream.start; !next.done; next = await within(stream.chunks.next(), STALLED_MS)) {
+        yield first ? stripWav(next.value) : next.value;
+        first = false;
+      }
+    } finally {
+      // Stopped early (they spoke over her), or done: the rest is not fetched.
+      void stream.chunks.return?.()?.catch(() => undefined);
     }
     if (first) throw new Error("Sarvam text-to-speech returned no audio.");
   }

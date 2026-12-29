@@ -127,7 +127,11 @@ async function run(name: string): Promise<string> {
   else readyCount += 1;
   if (c.fields.principalSide !== truth.side) wrong.push(`side ${c.fields.principalSide}, should be ${truth.side}`);
   if ((d?.limit ?? null) !== truth.limit) wrong.push(`limit ${d?.limit}, should be ${truth.limit}`);
-  if (truth.theirs !== undefined && d?.theirs !== truth.theirs) wrong.push(`their price ${d?.theirs}, should be ${truth.theirs}`);
+  // Judged only on what the person said: one who never named the other side's price left nothing to save.
+  const said = c.messages.filter((m) => m.role === "user").map((m) => m.text.replace(/(\d),(?=\d)/g, "$1")).join(" ");
+  const named = truth.theirs != null && new RegExp(`\\b(?:${truth.theirs}|${truth.theirs / 1000} ?(?:k|thousand|hazaa?r)|${truth.theirs / 100_000} ?(?:l|lakh|lac))\\b`, "i").test(said);
+  if (truth.theirs != null && !named && d?.theirs == null) console.log(`${name}: the person never said the other side's price`);
+  else if (truth.theirs !== undefined && d?.theirs !== truth.theirs) wrong.push(`their price ${d?.theirs}, should be ${truth.theirs}`);
   if (truth.opening !== undefined && d?.opening !== truth.opening) wrong.push(`opening ${d?.opening}, should be ${truth.opening}`);
   // The live draft, not only the saved brief, must hold the same figures.
   const draft = c.mandateId ? library.get(c.mandateId)?.latest?.draft : undefined;

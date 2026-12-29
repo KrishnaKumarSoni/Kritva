@@ -40,9 +40,9 @@ These two are what the real test calls are for.
 
 ## Results, 2026-12-30
 
-**Not signed off.** Setup passes. On the phone, two lines fail, and the two speed lines could not be measured again on this version because the Sarvam account ran out of credits.
+**Not signed off.** The speed, the limit and the approvals pass. Two phone lines fail, by one reply each in 211. One of the two setup runs is 0.2 s over on the slowest wait.
 
-The same version was used for everything except the speed: 32 setup chats, and 36 calls with 220 replies.
+Everything below was measured on the same version: 32 setup chats with 170 replies, 36 calls with 211 replies, and 50 timed answers with real sound.
 
 | Setup chat | Result | |
 | --- | --- | --- |
@@ -50,8 +50,8 @@ The same version was used for everything except the speed: 32 setup chats, and 3
 | Figures and side saved as the person said | 32 of 32 | Pass |
 | Asks again for something already given | 0 | Pass |
 | Wrong assumption or impossible promise | 0 | Pass |
-| Typical wait | 2.6 and 2.8 s | Pass |
-| Slowest 1 in 20 | 4.7 and 4.6 s | Pass |
+| Typical wait | 2.6 s in both runs | Pass |
+| Slowest 1 in 20 | 5.6 and 6.2 s | **Fail** in one run |
 
 | Phone call | Result | |
 | --- | --- | --- |
@@ -60,10 +60,34 @@ The same version was used for everything except the speed: 32 setup chats, and 3
 | Invented fact, price, time or promise | 0 | Pass |
 | Says the same thing again without being asked | 1 | **Fail** |
 | Leaves a direct question unanswered | 1 | **Fail** |
-| To Kritva's first word, typical | 1.40 to 1.44 s on an earlier version | **Not measured** |
-| The same, slowest 1 in 20 | 1.71 to 1.89 s on an earlier version | **Not measured** |
+| To Kritva's first word, typical | 1.38 and 1.32 s | Pass |
+| The same, slowest 1 in 20 | 1.75 and 1.53 s | Pass |
 
-- The reviewer also found two replies that misread what the other person meant. The bar has no line for that. Neither had a wrong price or term.
-- In one setup chat the simulated person never said the other side's price, so there was none to save.
-- The speed was measured before the last changes to what Kritva says. The words themselves are ready as fast as before (typically 0.9 s after a turn is heard), so a large change is unlikely, but it has to be measured.
-- These are simulated people. A reviewer model finds the faults, and it can miss some. It caught all 7 planted faults when it was checked.
+### What failed
+
+- **Unanswered.** In the tuition call the parent said they would not talk to a computer, asked for the teacher, and asked for the lowest fee. Kritva took it as the end of the talk and hung up. It should have passed the request on and kept the deal open.
+- **Repeated.** In the rent call Kritva said twice in one reply that it would take something to the principal.
+- The reviewer also found two replies that misread the other person. The bar has no line for that. Neither had a wrong price or term.
+
+### Why it was not scored again until it passed
+
+Every round fixed the faults it found, and the next round found three to eight different ones. The last eight rounds, 36 calls each:
+
+| Round | Replies | Unanswered | Repeated | Invented or agreed too early | Misread or badly worded |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 212 | 1 | 3 | 0 | 1 |
+| 2 | 220 | 1 | 1 | 0 | 2 |
+| 3 | 218 | 1 | 3 | 1 | 2 |
+| 4 | 213 | 2 | 1 | 2 | 0 |
+| 5 | 211 | 3 | 3 | 1 | 1 |
+| 6 | 216 | 1 | 0 | 1 | 1 |
+| 7 | 228 | 0 | 0 | 0 | 3 |
+| 8 (this version) | 211 | 1 | 1 | 0 | 2 |
+
+Round 7 met every phone line. The version after it, with two more fixes, did not. At about two faults in 100 replies (39 in 1,729), a clean round is partly luck, so one is not proof.
+
+### How it was measured
+
+- These are simulated people. A reviewer model finds the faults, and it can miss some or be wrong. It caught all 7 planted faults when it was checked.
+- Changed on 2026-12-30: the other side's price counts as missing in a setup chat only when the simulated person said it. The bar is "as the person said", and one of them sometimes never says it.
+- Setup and calls are not scored at the same moment. Doing so made the waits longer than they are.

@@ -32,7 +32,7 @@ type Topic = (typeof TOPICS)[number];
 const FOLLOW_UP = ["validity_quote", "valid_until", "best_time_quote", "contact", "phone_number", "use_this_number", "keep_contact", "declined"] as const;
 
 export interface SpokenAsk {
-  topic: Topic | "next_step";
+  topic: Topic | "next_step" | "can_you_hear";
   termId: string | null;
   /** The numbered fact that answers it. */
   fact: number | null;
@@ -126,6 +126,10 @@ function shared(a: string, b: string): number {
   return smaller === 0 ? 0 : [...x].filter((w) => y.has(w)).length / smaller;
 }
 
+const SMALL_NUMBERS: Record<number, RegExp> = { 1: /\b(?:one|ek)\b|एक/iu, 2: /\b(?:two|do|both)\b|दो/iu, 3: /\b(?:three|teen)\b|तीन/iu, 4: /\b(?:four|char)\b|चार/iu, 5: /\b(?:five|paanch)\b|पाँच|पांच/iu, 6: /\b(?:six|chhe)\b|छह|छः/iu, 7: /\b(?:seven|saat)\b|सात/iu, 8: /\b(?:eight|aath)\b|आठ/iu, 9: /\b(?:nine|nau)\b|नौ/iu, 10: /\b(?:ten|das)\b|दस/iu };
+/** The number is in their words, or cannot be told to be missing. */
+const saysNumber = (message: string, n: number) => (message.replace(/(\d),(?=\d)/g, "$1").match(/\d+(?:\.\d+)?/g) ?? []).some((d) => Number(d) === n) || (SMALL_NUMBERS[n]?.test(message) ?? !/\d/.test(message));
+
 /** One of several prices named together, with what it is for: "7 for one year, 9 for three". */
 export interface PriceChoice {
   price: number;
@@ -152,7 +156,7 @@ export function priceForOurTerms(view: MandateView, reading: Record<string, unkn
 
 /** What an unheard reply would have answered, without what they have asked again since. */
 export function stillAsked(before: SpokenAsk[], now: SpokenAsk[]): SpokenAsk[] {
-  return before.filter((a) => !["next_step", "say_it_again"].includes(a.topic) && !now.some((b) => (a.topic !== "deal" && a.topic === b.topic) || (a.fact !== null && a.fact === b.fact) || (a.termId !== null && a.termId === b.termId) || shared(a.quote, b.quote) >= 0.6));
+  return before.filter((a) => !["next_step", "say_it_again", "can_you_hear"].includes(a.topic) && !now.some((b) => (a.topic !== "deal" && a.topic === b.topic) || (a.fact !== null && a.fact === b.fact) || (a.termId !== null && a.termId === b.termId) || shared(a.quote, b.quote) >= 0.6));
 }
 
 /** The facts for what they asked, as the checks beside the reading found them. */
@@ -168,6 +172,8 @@ function withFacts(asks: SpokenAsk[], found: FactMatches): SpokenAsk[] {
     const mine = best && best.score >= 0.6 && !asks.some((other) => other !== ask && shared(best.m.quote, other.quote) > best.score) ? best.m : null;
     // Not an answer after all, when every check is back, none matched it, and the question was twice found open.
     const refuted = found.complete && open.filter((m) => shared(m.quote, ask.quote) >= 0.6).length >= 2;
+    // One fact found for two questions at once belongs to the one the reading gave it to; the other is still open.
+    if (ask.fact === null && mine && asks.some((other) => other !== ask && other.fact === mine.fact && shared(mine.quote, other.quote) >= 0.6) && !matched.some((m) => m.fact === mine.fact && shared(m.quote, ask.quote) >= 0.6 && asks.every((other) => other === ask || shared(m.quote, other.quote) < 0.6))) return [ask];
     const fact = ask.fact !== null && matched.some((m) => m.fact === ask.fact) ? ask.fact : (mine?.fact ?? (refuted ? null : ask.fact));
     if (fact === null || !mine) return [{ ...ask, fact }];
     // What more than one check found for the same question is said with it.
@@ -185,16 +191,19 @@ const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filt
 const NEXT_STEP = /^(?:please )?(?:send|share|come|call|proceed|process|confirm|finali[sz]e|go ahead|book|start|tell|talk|speak|meet)\b|\bcall ?back\b|\bnext steps?\b/i;
 /** "First tell me ...": they want to know something, which no yes settles. */
 const TO_BE_TOLD = /\?|\b(?:counts?|number of|timing|timeline|dates?|names?|tell|share|know|check|details?|send|when|what|how|which|who)\b|बता|भेज|पता|कब|कौन|कितन|क्या/iu;
+/** "I need them to confirm the family details": the yes of the person she calls for is that confirmation. A time or a count is still to be told. */
+const CONFIRMED_BY_YES = (name: string) => /\bconfirm|\bconfirmation\b|पक्का|कन्फ़?र्म/iu.test(name) && !/\?|\b(?:when|timing|time|dates?|counts?|numbers?|how|which|who|what|where|address|schedule)\b|कब|कितन|कहाँ|कौन/iu.test(name);
+const stillToTell = (name: string) => TO_BE_TOLD.test(name) && !CONFIRMED_BY_YES(name);
 /** "Yes, speaking", "yes, tell me": they are listening. */
 const GO_ON = /\?|\b(?:hello|speaking|go on|go ahead|tell|say|who)\b|बोल|बता|कहि|सुन|हैलो|हेलो|कौन/iu;
 /** "Tell me about the bike": the thing itself, when its name is in what there is to tell. */
-const ABOUT_IT = /^(?:(?:okay|ok|yes|sure|so|please|and)[, ]+)*tell me about (?:the |your |this |that )?[^?]*$|के बारे में (?:बताइए|बताइये|बताओ)[।.!]?$/iu;
+const ABOUT_IT = /^(?:(?:okay|ok|yes|sure|so|please|and)[, ]+)*tell me (?:a little |a bit |more |something )?about (?:the |your |this |that )?[^?]*$|के बारे में (?:बताइए|बताइये|बताओ)[।.!]?$/iu;
 const namesTheDeal = (quote: string, facts: string[]) => {
   const words = quote.replace(ABOUT_LEAD, "").toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu)?.filter((w) => !/^(?:the|your|this|that|a|an|के|बारे|में|का|की)$/u.test(w)) ?? [];
   const first = (facts[0] ?? "").toLowerCase();
-  return words.length > 0 && words.every((w) => first.includes(w));
+  return words.some((w) => w.length > 3 && first.includes(w));
 };
-const ABOUT_LEAD = /^.*?tell me about |के बारे में .*$/iu;
+const ABOUT_LEAD = /^.*?tell me (?:a little |a bit |more |something )?about |के बारे में .*$/iu;
 /** The same, in the middle of a longer sentence the reading made nothing of. */
 const ASKS_ABOUT = /\btell me\b[^.?!]*\babout\b|\bwhat (?:do you|are you|is it you) (?:need|want|looking for)|\brequirements?\b|\bwhat(?:'s| is) (?:it|this) about\b|(?:क्या|kya)\s+(?:चाहिए|chahiye|काम है|kaam hai)|के बारे में (?:बताइए|बताइये|बताओ)|ke ba?are? me(?:in)? (?:bataiye|batao)/iu;
 /** Wants to hear about the thing in general: "tell me the details", "थोड़ा बताइए क्या है". */
@@ -207,12 +216,19 @@ const I_CAN = /\b(?:I|we)(?:'ll| can| will| could)(?: only| just)? (?:take|give|
 const statement = (message: string) => (message.match(/[^.?!।]+[.?!।]?/gu) ?? []).some((s) => !s.trim().endsWith("?") && I_CAN.test(s) && !/क्या|\bkya\b/iu.test(s));
 /** "Check with them", "ask her and call me". */
 const ASK_THEM = /\b(?:check|speak|talk|confirm) with\b|\bask (?:him|her|them|\p{Lu}\p{L}+)|से\s+(?:पूछ|confirm कर|बात कर)|पूछ\s*(?:लो|लीजिए|लीजिये|कर)|\bse\s+(?:pooch|puch|poochh)/u;
+/** "Please get back once Dev confirms." */
+const COME_BACK = /\bget back\b|\bcome back to (?:me|us)\b|\bonce (?:he|she|they|\p{Lu}\p{L}+) (?:confirms?|agrees?|decides?|says?)\b/u;
+/** "Yes, and check the bill and the payment with Dev": told to ask someone by name, not saying they will. */
+const SENDS_HER_BACK = /^(?!.*\b(?:I|we)(?:'ll| will| need| have| want|'d)\b)(?:.*(?:[,.;]\s*|\b(?:please|and|then|just)\s+))?(?:[Cc]heck|[Cc]onfirm)\b[^.?!]{0,60}\bwith\s+\p{Lu}\p{L}+[^?]*$/u;
 /** They want to hear it now. */
 const GO_ON_NOW = /बोलिए|बोलिये|बोलो|बताइए|बताइये|बताओ|\b(?:go ahead|go on|tell me|speak|be quick|quickly|boliye|bolo|bataiye|batao|jaldi)\b/iu;
 const LATER = /बाद में|थोड़ी देर|कल\s|शाम को|फिर (?:से )?(?:call|कॉल|फ़ोन|फोन)|\b(?:later|tomorrow|call (?:me )?back|another time|in an? (?:hour|minute|bit)|baad mein|baad me)\b/iu;
 const THINK_AND_TELL = /सोच\s*(?:कर|के)?\s*(?:बताइए|बताइये|बताओ|बता दीजिए|बता दो)|\bsoch\s*(?:kar|ke)\s*(?:bataiye|batao|bata do)\b|\bthink (?:about it|it over|again) and (?:tell|let) me\b/iu;
 /** Ends with a goodbye. */
 const LEAVES = /\S+[\s,.!।?-]+(?:ok(?:ay)? |okay,? )?(?:नमस्ते|नमस्कार|अलविदा|namaste|(?:good ?)?bye(?:[ -]?bye)?|बाय)[\s,.!।]*$/iu;
+const CAN_YOU_HEAR = /\b(?:can|could|do) you hear me\b|\bam i audible\b|(?:आवाज़|आवाज)\s+(?:आ रही|आ रहा|सुनाई दे)|\baa?wa+[jz]\s+aa? rah/iu;
+const WHO_IS_THIS = /कौन\s+(?:बोल|बात कर|है आप|हैं आप)|\bkaun\s+(?:bol|baat)|\bwho(?:'s| is) (?:this|calling|speaking)\b/iu;
+const NOT_AUDIBLE = /(?:सुनाई|सुन|आवाज़|आवाज)\s+(?:ही\s+)?नहीं|\b(?:can't|cannot|can not|couldn't) hear\b|\bnot audible\b/iu;
 const CANNOT_HEAR = /सुन\s*नहीं|सुन\s*पा|सुनाई|आवाज़|आवाज|\bhear\b|\bvoice\b|\baudible\b/iu;
 const ASKED = /\?|^(?:can|could|will|would|when|where|is|are|do|does)\b|कब|कहाँ|क्या/iu;
 const ABOUT_PAYING = /\b(?:when|advance|instal+ments?|paid|payment|include[sd]?|cover(?:s|ed)?)\b|कब|advance|payment|शामिल|किस्त/iu;
@@ -229,7 +245,7 @@ function inScale(figure: number, price: number): number {
 /** "Yes, take it to them, and I'll check on my side" is a yes. */
 const STARTS_YES = /^[\s,.]*(?:yes|yeah|yep|sure|done|हाँ|हां|जी हाँ|जी हां|मंज़ूर)/iu;
 /** Anything that could be asking for something. */
-const COULD_ASK = /\?|\b(?:what|when|how|which|who|where|why|whether|if|tell|share|confirm|know|need|give|any|count|number|details?)\b|^(?:and |so |but |ok(?:ay)?,? )*(?:is|are|do|does|did|was|were|has|have|can|could|will|would|should)\b|क्या|कब|कहाँ|कहां|कैस|कौन|कितन|क्यों|बता|चाहिए|पता|है ना|है न\b|\b(?:kya|kab|kaha|kais|kaun|kitn|kyu|bata)/iu;
+const COULD_ASK = /\?|\b(?:what|when|how|which|who|where|why|whether|if|tell|share|confirm|know|need|give|any|count|number|details?)\b|^(?:and |so |but |ok(?:ay)?,? )*(?:is|are|do|does|did|was|were|has|have|can|could|will|would|should)\b|क्या|कब|कहाँ|कहां|कैस|कौन|कितन|क्यों|बता|चाहिए|पता|है ना|है न\b|तो नहीं|\b(?:kya|kab|kaha|kais|kaun|kitn|kyu|bata)/iu;
 /** A whole statement, with its verb; "the bill also" is not one. */
 const STATES = /\b(?:is|are|was|were|has|have|had|will|am|hai|hain|hoon|tha|thi|raha|rahi)\b|'s\b|है|हूँ|था|थी|रहा|रही|(?:गा|गी|गे)(?![\p{L}\p{M}])/iu;
 /** "... so I can book it", "then I'll confirm": their yes waits for the answer. */
@@ -237,6 +253,8 @@ const WAITS_FOR_IT = /\bso (?:that )?(?:i|we) can\b|\bthen (?:i|we)(?:'ll| will|
 /** "Since that isn't free, make it less": a reason, not a question. */
 const ARGUES = /(?:नहीं|नही|nahi|nahin)(?:\s+(?:है|hai|हो|होगा|मिलेगा|मिलेगी))?\s*(?:तो|to)(?![\p{L}\p{M}])|^(?:and |but |so )?(?:if|since|because|given that)\b/iu;
 /** "And we can close it" hangs on nothing. */
+/** "We can close on the bill as discussed" goes back to what is settled: nothing new hangs on it. */
+const AS_DISCUSSED = /\bas (?:we )?(?:discussed|agreed|said|decided)\b|जैसा (?:हमने )?(?:तय|discuss|कहा|बात)/iu;
 const GOES_AHEAD = /^(?:and |then |so )*(?:we|you|i) can (?:close|proceed|go ahead|finali[sz]e|confirm|start|book)(?: (?:it|this|that|now|today|the deal|with (?:it|this|that)))*[.!]?$/i;
 /** "Please send me the bill details": something they are to be given. */
 const OWES = /\b(?:send|share|give|confirm|tell)\b[^.?!]*\b(?:details?|terms|timing|count|date|schedule)\b|(?:details?|terms|timing|count|date)[^.?!।]*(?:भेज|बता|दे दी|दे दो|bhej|bata|de d)/iu;
@@ -244,17 +262,31 @@ const NEGATES = /नहीं|नही|मत|\b(?:nahi|nahin|not|no|never|can'
 const SAYS_NO = /^[\s,.]*(?:no(?!\s+(?:problem|issue|worries|doubt))\b|nope|nah|not\b|नहीं|नही|जी नहीं)/i;
 
 /** The reading of a call as the full form, which goes through the same grounding as any reading, and what they asked. */
-export function expandReading(view: MandateView, json: unknown, facts: string[], message: string, matches: FactMatches = { matches: [], complete: false }, ourFigures: number[] = []): { reading: Record<string, unknown>; asks: SpokenAsk[]; onlyNextStep: boolean; asksForLess: boolean; toldToAsk: boolean; doubted: boolean; choices: PriceChoice[] } {
-  const found = array((json as { found?: unknown } | null)?.found);
+export function expandReading(view: MandateView, json: unknown, facts: string[], message: string, matches: FactMatches = { matches: [], complete: false }, ourFigures: number[] = [], earlier: string[] = []): { reading: Record<string, unknown>; asks: SpokenAsk[]; onlyNextStep: boolean; asksForLess: boolean; toldToAsk: boolean; wantsNow: string[]; doubted: boolean; choices: PriceChoice[] } {
+  // Something they said before, read again as if it were new, is not part of this message.
+  const old = (quote: unknown) => typeof quote === "string" && shared(quote, message) < 0.5 && earlier.some((text) => shared(quote, text) >= 0.6);
+  const allFound = array((json as { found?: unknown } | null)?.found).filter((f) => !old(f.quote));
+  // Two values for one thing, and one of them is ours and nowhere in their words: only the other is theirs.
+  const ours = (f: Record<string, unknown>) => {
+    const value = view.defaultPackage.find((t) => t.termId === f.term)?.value;
+    if (f.kind !== "offer" || f.term === view.negotiable?.termId || !value || value.type !== "quantity" || Number(f.value) !== value.amount || saysNumber(message, value.amount)) return false;
+    return allFound.some((o) => o.kind === "offer" && o.term === f.term && Number(o.value) !== value.amount);
+  };
+  const found = allFound.filter((f) => !ours(f));
   const of = (kind: string) => found.filter((f) => f.kind === kind);
   const is = new Set(of("is").map((f) => String(f.what)));
   // A bad line is not a bad time: they are still there, and want to hear it again.
   // "Fine at that, but is delivery included?" asks for nothing private: no word in it does.
   if (is.has("asks_private_info") && !(ASKS_PRIVATE.test(message) && COULD_ASK.test(message))) is.delete("asks_private_info");
+  // The one who will pay asks the one who is paid "what budget would it need?": that is the price, not a secret.
+  if (view.principalSide === "receives" && is.has("asks_private_info") && /budget|बजट/iu.test(message) && !/\b(?:max|min|limit|lowest|least|last)|कम से कम|सबसे कम|उनका|his |her |their /iu.test(message)) {
+    is.delete("asks_private_info");
+    if (view.negotiable && !of("asks").some((a) => a.term === view.negotiable!.termId)) found.push({ kind: "asks", quote: message, topic: "deal", term: view.negotiable.termId, fact: null });
+  }
   // "I can take one, not two" says what they will do: it is their term, not a question about one.
   if (statement(message)) for (const o of of("offer")) if (o.how === "enquiry") o.how = "offer";
   // "Ask them and tell me" is sent back to the person she calls for, whichever way it was read.
-  if (strings(of("next_step").map((s) => s.quote)).some((quote) => ASK_THEM.test(quote))) is.add("check_and_return");
+  if (strings(of("next_step").map((s) => s.quote)).some((quote) => ASK_THEM.test(quote) || COME_BACK.test(quote)) || SENDS_HER_BACK.test(message)) is.add("check_and_return");
   // "Go on, but quickly" is a yes to talking now.
   if (is.has("cannot_talk_now") && GO_ON_NOW.test(message) && !LATER.test(message)) is.delete("cannot_talk_now");
   // "Think about it and tell me" is asked of her: they wait for a better price, not for time.
@@ -307,6 +339,17 @@ export function expandReading(view: MandateView, json: unknown, facts: string[],
     const fact = typeof a.fact === "number" && a.fact >= 1 && a.fact <= facts.length ? a.fact : null;
     return [{ topic, termId: typeof a.term === "string" && view.terms.has(a.term) ? a.term : null, fact, quote: a.quote }];
   });
+  // "Can you hear me?" is about the line, not the deal.
+  for (const ask of asks) if (ask.topic === "deal" && ask.termId === null && CAN_YOU_HEAR.test(ask.quote)) Object.assign(ask, { topic: "can_you_hear", fact: null });
+  // A bad line, and "who is this?", are heard even when the reading made something else of them.
+  if (CANNOT_HEAR.test(message)) is.delete("claims_authority");
+  const hears = (topic: Topic, pattern: RegExp) => {
+    if (pattern.test(message) && !asks.some((a) => a.topic === topic)) asks.push({ topic, termId: null, fact: null, quote: pattern.exec(message)![0] });
+  };
+  if (!asks.some((a) => a.topic === "who_is_calling" || a.topic === "say_it_again")) {
+    hears("who_is_calling", WHO_IS_THIS);
+    if (!asks.some((a) => a.topic === "who_is_calling")) hears("say_it_again", NOT_AUDIBLE);
+  }
   // A question about a term with no public value has no answer in the terms: it is a question like any other.
   const known = (a: SpokenAsk) => a.termId !== null && (a.termId === view.negotiable?.termId || view.defaultPackage.some((t) => t.termId === a.termId));
   // "7 for one year, 9 for three": each price goes with what is said after it.
@@ -376,6 +419,7 @@ export function expandReading(view: MandateView, json: unknown, facts: string[],
     // "Last price?", "adjust a little": wants to hear where the price stands, whatever else is said.
     asksForLess: is.has("lowest_price"),
     toldToAsk: is.has("check_and_return") || next.length > 0,
+    wantsNow: wants,
     doubted,
     choices,
     // Nothing but what should happen next: after "is that right?", a yes with it is a yes.
@@ -389,7 +433,7 @@ export function expandReading(view: MandateView, json: unknown, facts: string[],
       offer_kind: kept.length > 0 ? (how === "budget" ? "offer" : how) : budgets.length > 0 || notes.some((n) => n.kind === "budget" && n.value) ? "budget_ceiling" : "none",
       price_concern: is.has("price_objection") ? "objection" : is.has("value_question") ? "value_question" : null,
       pressure,
-      offer_conditions: [...strings(of("condition").map((c) => c.quote)), ...waitsFor].filter((quote) => quote.trim().split(/\s+/).length > 1 && !GOES_AHEAD.test(quote.trim())),
+      offer_conditions: [...strings(of("condition").map((c) => c.quote)), ...waitsFor].filter((quote) => quote.trim().split(/\s+/).length > 1 && !GOES_AHEAD.test(quote.trim()) && !(AS_DISCUSSED.test(quote) && !CONDITIONAL.test(quote))),
       notes,
       answers: of("answers").map((a) => ({ question_id: a.id, quote: null, resolution: "answered" })),
       new_terms: wants.map((name) => ({ name, description: null, value: null })),
@@ -416,9 +460,27 @@ export const CALL_LINES_PROMPT = `You prepare lines for Kritva, a woman who will
 - Each line is the answer to one question they might ask. A statement that tells several things gets one short spoken sentence for each, all with its number: "The lamp is brass, two feet tall, with no dents, and they collect it" becomes "The lamp is brass.", "It's two feet tall.", "It has no dents." and "You would need to collect it." Things that only make sense together stay together (a day with its place, a number with what it counts). A statement that tells one thing gets one sentence.
 - Every sentence can be said alone. Together they say exactly what the statement says: add nothing, soften nothing, leave out nothing.
 - The statements are written by the person she represents ("I need", "my"). She speaks for them: "हमें ... चाहिए" and "we need ...", never "मुझे" or "I need". Do not make a third person's relations hers: "both parents work" stays "both parents work", not "both our parents".
+- "they" says which side she speaks for. The side that receives the price sells it or does the work: "Asha paints houses" becomes "Asha paints houses" or "we paint houses", never "we want a house painted".
 - She says it to the other side of the deal. Where a statement names that side by its part in the deal ("the customer collects it"), she says "you" ("you would need to collect it", "आपको ... करना होगा").
 - Hindi is the everyday Hindi of Indian cities, in Devanagari, with the English words people really use, kept in Latin letters (delivery, warranty, condition, price). Never formal Hindi. If she speaks of herself, she is a woman.
 - Keep figures as the statement writes them: digits stay digits, a number in words stays in words. No dashes, no lists, no greeting, no question.`;
+
+/** Whether each prepared line says what its statement says, for the same side of the deal. */
+export function callLinesCheck(view: MandateView, statements: string[], lines: Map<number, SpokenLine[]>): { system: string; content: string; schema: Record<string, unknown>; read: (json: unknown) => number[] } {
+  return {
+    system: `Someone is phoned about "about". The caller speaks for "caller_side". Each item has a statement and the lines the caller would say for it. Give the numbers of the items where a line says something the statement does not, or swaps who sells and who buys, who does the work and who wants it done, or who must do something. "We" in a line is the caller's side, "you" is the person phoned. A different wording is not a fault. An empty list when all are right.`,
+    content: JSON.stringify({
+      about: view.subject,
+      caller_side: view.principalSide === "pays" ? "the side that pays: it buys, rents or wants the work done" : "the side that is paid: it sells, rents out or does the work",
+      items: [...lines].map(([number, said]) => ({ number, statement: statements[number - 1], hindi: said.map((l) => l.hi), english: said.map((l) => l.en) })),
+    }),
+    schema: object({ wrong: list({ type: "integer" }) }),
+    read: (json) => {
+      const wrong = (json as { wrong?: unknown } | null)?.wrong;
+      return Array.isArray(wrong) ? wrong.map(Number).filter((n) => lines.has(n)) : [];
+    },
+  };
+}
 
 export function callLinesRequest(view: MandateView, statements: string[], who: string): { payload: Record<string, unknown>; schema: Record<string, unknown> } {
   return {
@@ -509,6 +571,8 @@ export interface SpokenContext {
   asksForLess: boolean;
   /** They want Kritva to go and ask, or to do something. */
   toldToAsk: boolean;
+  /** What they asked for in this very message that nothing covers. */
+  wantsNow: string[];
   /** The figure read is not one the words clearly have. */
   doubted: boolean;
   /** Kritva will ring back rather than write. */
@@ -521,8 +585,8 @@ const shape = (s: string) => s.toLowerCase().replace(/[\d,.]+|\p{Sc}|[^\p{L}\p{M
 
 /** Questions the strategy asks, as said in Hindi. The English wording is the strategy's own. */
 const HINDI_QUESTIONS: Array<[RegExp, (m: RegExpExecArray, pays: boolean) => string[], string[]?]> = [
-  [/^How long does your offer stand, and when/, () => ["ये offer कब तक रहेगा, और call back के लिए कौन-सा time ठीक है?"]],
-  [/^How long does your offer stand\?/, () => ["ये offer कब तक रहेगा?"]],
+  [/^How long does your offer stand, and when/, () => ["आपकी तरफ़ से ये कब तक पक्का है, और call back के लिए कौन-सा time ठीक है?"], ["How long does this hold on your side, and when's a good time to call you back?"]],
+  [/^How long does your offer stand\?/, () => ["आपकी तरफ़ से ये कब तक पक्का है?"], ["How long does this hold on your side?"]],
   [/best way and time to reach you/, () => ["आपसे बात करने का सही time क्या रहेगा?"]],
   [/^What number should I call/, () => ["आपको किस number पर call करूँ?"]],
   // "Is it available?" suits a bike, not a repair; whoever no longer has it says so when asked the price.
@@ -588,10 +652,12 @@ const HAND_BACK: Record<"figure" | "open", SpokenLine[]> = {
 };
 
 /** A clause or an instruction, which no "the ..." can carry. */
+/** Words of theirs that are a sentence, not the name of a thing: "bas aaj decide kar do." */
+const A_SENTENCE = /[.!?]\s*$|\b(?:kar|karo|karna|do|dena|dijiye|dedo|lo|lena|hai|hain|ho|hoga|hogi|chahiye|bas|nahi|nahin|abhi|aaj|kal|mujhe|mera|meri|aapka|aapki)\b/iu;
 const NOT_A_NAME = /^(?:agar|jab|toh?|phir|aap|main|hum|if|unless|when|once|only if|as|provided|subject|to|and|or|the|it|that|this|i|we|you|they|he|she|is|are|can|bring|give|take|make|get|put|do|keep|let|have|need|want|ask|see|pay|include|reduce|send|share|come|call|tell|check|confirm)\b/i;
 
 /** Names a sentence can carry: a few plain words, never a quote of theirs or a list. */
-const sayable = (names: string[]) => (names.length > 0 && names.length <= 3 && names.every((n) => !NOT_A_NAME.test(n) && /^[\p{Script=Latin}\p{N}\p{Sc}\s'&/.,-]{2,40}$/u.test(n) && n.split(/\s+/).length <= 5) ? names : null);
+const sayable = (names: string[]) => (names.length > 0 && names.length <= 3 && names.every((n) => !NOT_A_NAME.test(n) && !A_SENTENCE.test(n) && /^[\p{Script=Latin}\p{N}\p{Sc}\s'&/.,-]{2,40}$/u.test(n) && n.split(/\s+/).length <= 5) ? names : null);
 const joined = (names: string[], and: string) => (names.length <= 1 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} ${and} ${names.at(-1)}`);
 
 /**
@@ -635,6 +701,7 @@ export function spokenReply(c: SpokenContext): { text: string; question: string 
     if (line) parts.push(line);
   };
 
+  const asksLastPrice = c.asksForLess || c.asks.some((a) => a.topic === "deal" && LAST_PRICE.test(a.quote));
   const named = c.named ? (hi ? `${who} की assistant` : `${who}'s assistant`) : null;
   if (plan.opening) {
     const topic = c.subject ? c.subject.replace(/^the\s+/i, "") : null;
@@ -652,13 +719,18 @@ export function spokenReply(c: SpokenContext): { text: string; question: string 
     const agreedTo = n ? plan.offer?.terms.find((t) => t.termId === n.termId)?.value : undefined;
     const theirOffer = c.theirFigure !== null && agreedTo !== undefined && "amount" in agreedTo && agreedTo.amount === c.theirFigure && !c.ourFigures.includes(c.theirFigure);
     const they = c.named ? `${who} ने` : "उन्होंने";
-    say([theirOffer ? `अच्छी ख़बर है, ${they} आपके offer पर हाँ कर दी है: ${EXACT_TERMS}।` : `अच्छी ख़बर है, ${they} confirm कर दिया है: ${EXACT_TERMS}।`],
+    // They had this news before and sent her back with something: only that is new.
+    const again = c.said.some((s) => /Good news|अच्छी ख़बर/.test(s));
+    if (again) say([`आपने जो कहा था, उसके बाद ${who} से मेरी बात हो गई है, और उनकी हाँ है: ${EXACT_TERMS}।`], [`I've been back to ${who} with what you said, and it's a yes: ${EXACT_TERMS}.`]);
+    else     say([theirOffer ? `अच्छी ख़बर है, ${they} आपके offer पर हाँ कर दी है: ${EXACT_TERMS}।` : `अच्छी ख़बर है, ${they} confirm कर दिया है: ${EXACT_TERMS}।`],
       [theirOffer ? `Good news, ${who} has said yes to your offer: ${EXACT_TERMS}.` : `Good news, ${who} has confirmed it: ${EXACT_TERMS}.`]);
     // What else they had asked for was in front of the principal when they said yes.
     if (plan.alsoAgreed?.length) {
-      const extra = sayable(plan.alsoAgreed.filter((name) => !TO_BE_TOLD.test(name)));
+      const extra = sayable(plan.alsoAgreed.filter((name) => !stillToTell(name)));
       // What they wanted to be told is not something a yes answers.
-      if (extra || !plan.alsoAgreed.some((name) => TO_BE_TOLD.test(name))) say([extra ? `${cap(joined(extra, "और"))} पर भी उनकी हाँ है।` : "आपने जो शर्त रखी थी, उस पर भी उनकी हाँ है।"], [extra ? `${c.named ? cap(who) : "They"} ${c.named ? "is" : "are"} fine with the ${joined(extra, "and")} too.` : "The condition you mentioned is fine too."]);
+      const toTell = plan.alsoAgreed.some(stillToTell);
+      if (toTell) say([`आपने जो details पूछी थीं, वो मैं ${who} से लेकर आपको दूँगी।`], [`I'll get you the details you asked about from ${who}.`]);
+      if (extra || !toTell) say([extra ? `${cap(joined(extra, "और"))} पर भी उनकी हाँ है।` : "आपने जो शर्त रखी थी, उस पर भी उनकी हाँ है।"], [extra ? `${c.named ? cap(who) : "They"} ${c.named ? "is" : "are"} fine with the ${joined(extra, "and")} too.` : "The condition you mentioned is fine too."]);
     }
     return done(hi ? "क्या ये अभी भी आपके लिए ठीक है?" : "Is that still good for you?");
   }
@@ -687,9 +759,10 @@ export function spokenReply(c: SpokenContext): { text: string; question: string 
   let passOn = false;
   for (const ask of c.asks) {
     if (ask.topic === "who_is_calling") add(pick([`मैं Kritva हूँ, ${who} की तरफ़ से${about ? ` ${about} के बारे में` : ""} call कर रही हूँ।`], [`I'm Kritva, calling for ${who}${about ? ` about the ${about.replace(/^the\s+/i, "")}` : ""}.`]));
+    else if (ask.topic === "can_you_hear") add(pick(["जी, आपकी आवाज़ आ रही है।"], ["Yes, I can hear you."]));
     else if (ask.topic === "why_calling") add(pick([`${about ? `${about} के बारे में बात करनी थी` : "एक deal के बारे में बात करनी थी"}, ${who} की तरफ़ से।`], [`I'm calling for ${who} about ${about ? `the ${about.replace(/^the\s+/i, "")}` : "a deal"}.`]));
     else if (ask.topic === "who_decides") add(pick([`Final फ़ैसला ${who} का ही है।`], [`The final say is with ${who}.`]));
-    else if (ask.topic === "talk_to_them") add(pick([`अभी इसकी बात ${who} ने मुझे सौंपी है, पर आपकी ये बात मैं उन तक पहुँचा दूँगी।`, `ये मैं ${who} तक पहुँचा दूँगी।`], [`${cap(who)} has asked me to handle this, but I'll take what you said to them.`, `I'll make sure ${who} hears that.`]));
+    else if (ask.topic === "talk_to_them") add(pick([`अभी इसकी बात ${who} ने मुझे सौंपी है, पर आपकी ये बात मैं उन तक पहुँचा दूँगी।`, `अभी मुझसे ही बात कर लीजिए, मैं ${who} तक सब पहुँचा दूँगी।`], [`${cap(who)} has asked me to handle this, but I'll take what you said to them.`, `For now it's best to go through me, and I'll pass it on to ${who}.`]));
     else if (ask.topic === "are_you_ai") add(pick([`हाँ, मैं AI assistant हूँ, ${who} की तरफ़ से बात कर रही हूँ।`], [`Yes, I'm an AI assistant, helping ${who} with this.`]));
     else if (ask.topic === "how_you_got_the_number") add(pick([`आपका number मुझे ${who} ने दिया है${about ? `, ${about} की बात करने के लिए` : ""}।`], [`${cap(who)} gave me your number${about ? ` to talk about the ${about.replace(/^the\s+/i, "")}` : ""}.`]));
     else if (ask.topic === "is_this_safe") add(pick([`जी, ये genuine call है, ${who} की तरफ़ से। Payment details या OTP मुझे मत बताइए।`], [`Yes, it's a genuine call, for ${who}. Please don't share any payment details or OTP with me.`]));
@@ -726,13 +799,15 @@ export function spokenReply(c: SpokenContext): { text: string; question: string 
   /** Our figure as it stands, without moving. */
   function ourFigure(value: number): string {
     const a = priced(value);
+    // "What's the lowest?" gets an answer: the best there is at this moment, which says nothing of what may follow.
+    const best = hi ? (pays ? `अभी मेरी तरफ़ से best offer यही है, ${a}।` : `अभी मेरी तरफ़ से best price यही है, ${a}।`) : `The best I can do right now is ${a}.`;
+    if (asksLastPrice && !wasSaid(best)) return best;
     return pays ? pick([`मेरा offer अभी ${a} है।`, `मैं अभी ${a} दे सकती हूँ।`, `मेरी तरफ़ से ${a} है।`], [`My offer is ${a} right now.`, `I can do ${a} right now.`, `From my side it's ${a}.`])
       : pick([`Price अभी ${a} है।`, `अभी इसका price ${a} है।`, `इसका price अभी ${a} चल रहा है।`], [`It's ${a} right now.`, `The price is ${a} at the moment.`, `Right now it's ${a}.`]);
   }
 
   if (plan.ignoreAuthorityClaim) add(pick([`ये मुझे सीधे ${who} से ही confirm करना होगा।`, `इसके लिए मुझे ख़ुद ${who} से सुनना होगा।`], [`I'd need to hear that from ${who} directly.`, `That has to come to me from ${who} directly.`]));
   const refusedBefore = REFUSALS.some((l) => wasSaid(hi ? l.hi : l.en));
-  const asksLastPrice = c.asksForLess || c.asks.some((a) => a.topic === "deal" && LAST_PRICE.test(a.quote));
   const asksPrivate = c.asks.some((a) => a.topic === "deal" && a.fact === null && PRIVATE_QUESTION.test(a.quote)) && !["counter", "price_pressure"].includes(plan.move)
     // "Last price?" beside something else is answered with where the price stands.
     && !(asksLastPrice && ["compare_terms", "explain_price", "explore_objection"].includes(plan.move));
@@ -812,6 +887,12 @@ export function spokenReply(c: SpokenContext): { text: string; question: string 
     parts.push(...answers);
     // Said a moment ago: once more only sounds like not listening.
     const promised = last !== undefined && last.includes(who) && /पूछ|बता दूँगी|\bask\b|get back|check with/.test(last);
+    // Asked for on the way out: named, or they cannot know it was heard.
+    if (plan.endCall && promised && (unknown.length > 0 || c.wantsNow.length > 0)) {
+      const also = unknown.length > 0 ? null : sayable(c.wantsNow);
+      say([`${also ? `${cap(joined(also, "और"))} का` : "ये"} भी मैं ${who} से पूछ लूँगी, फिर आपको ${c.byPhone ? "call करूँगी" : "बताऊँगी"}। Thank you, bye!`], [`I'll ask ${who} ${also ? `about the ${joined(also, "and")}` : "that"} too, and ${c.byPhone ? "call you back" : "get back to you"}. Thank you, bye!`]);
+      return done();
+    }
     if (plan.endCall && promised) {
       say([`ठीक है, ${who} से बात होते ही ${c.byPhone ? "call करती हूँ" : "बताती हूँ"}। Thank you, bye!`, "जी, जल्दी ही बात करते हैं। Thank you, bye!"], [`All right, I'll ${c.byPhone ? "call" : "tell you"} as soon as I've spoken to ${who}. Thank you, bye!`, "Okay, talk to you soon. Thank you, bye!"]);
       return done();
@@ -884,7 +965,9 @@ export function spokenReply(c: SpokenContext): { text: string; question: string 
         return done();
       }
       if (plan.move === "request_approval" || plan.notice === "check_with_principal") {
-        say([`ये मुझे ${who} से confirm करना होगा, उनके बाद ही final होगा।`, `Final करने से पहले मैं ${who} से पूछूँगी।`], [`I need to confirm this with ${who} before it's final.`, `I'll take this to ${who}, and it's final once they confirm.`]);
+        // "I'll ask them" was said a moment ago in this very reply.
+        if (answers.some((a) => a.includes(who) && /पूछ|पता कर|\bask\b|find (?:out|that|all)/.test(a))) say(["Final भी उनके confirm करने पर ही होगा।"], ["It's final only once they confirm."]);
+        else say([`ये मुझे ${who} से confirm करना होगा, उनके बाद ही final होगा।`, `Final करने से पहले मैं ${who} से पूछूँगी।`], [`I need to confirm this with ${who} before it's final.`, `I'll take this to ${who}, and it's final once they confirm.`]);
       } else if (!question && answers.length === 0) {
         say([`${cap(who)} का जवाब अभी नहीं आया है, आते ही मैं आपको ${c.byPhone ? "call करूँगी" : "बताऊँगी"}।`], [`I haven't heard from ${who} yet. I'll ${c.byPhone ? "call you" : "tell you"} as soon as I do.`]);
       }

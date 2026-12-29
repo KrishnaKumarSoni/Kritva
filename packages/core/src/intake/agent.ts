@@ -95,7 +95,7 @@ How to talk
 - Write to them in the language and script they write in, Hinglish included. A figure, a name or a one-word answer changes nothing: stay in the language of the chat so far. Everything you save is in English.
 - Plain words. No jargon, no lists unless they ask, no headings, no em dashes.
 - Never ask for something they already told you or that you can see in what they shared.
-- When you finish, one or two short, warm sentences in their language: you have what you need, and they can make it live or tell you what to change. The app shows the deal under your message, so don't summarise it. Never say it is already live: only their own button does that. If a rule or a detail they gave has no field, say so instead of dropping it.`;
+- When you finish, a name or number they said they don't have is not asked for again: at most, they can add it whenever they have it. When you finish, one or two short, warm sentences in their language: you have what you need, and they can make it live or tell you what to change. The app shows the deal under your message, so don't summarise it. Never say it is already live: only their own button does that. If a rule or a detail they gave has no field, say so instead of dropping it.`;
 
 const nullable = (type: string) => ({ type: [type, "null"] });
 const oneOf = (values: string[]) => ({ type: ["string", "null"], enum: [...values, null] });

@@ -419,6 +419,10 @@ function chooseMove(state: NegotiationState, interp: Interpretation, deal: DealI
     const tied = deal.package.find((t) => t.termId === n.termId);
     if (tied && "amount" in tied.value) amount = tied.value.amount as number;
   }
+  // The price that is already with the principal, named again while they decide, is not a new offer.
+  const waiting = state.status === "awaiting_approval" ? state.pendingApproval : null;
+  const put = waiting?.terms.find((t) => t.termId === n?.termId)?.value;
+  if (state.onlyByPhone && amount !== null && put && "amount" in put && put.amount === amount && extras.length === 0) amount = null;
   plan.respondingTo = amount;
   if (!tentative && interp.offerTerms.length > 0) {
     const a = assessPackage(state, deal.package, context.locale);
@@ -438,7 +442,9 @@ function chooseMove(state: NegotiationState, interp: Interpretation, deal: DealI
 
   // Already waiting on the principal: repeating acceptance changes nothing. The wrap-up carries on.
   if (state.status === "awaiting_approval" && amount === null && plan.declined.length === 0 && extras.length === 0) {
-    return withWrapUp({ ...plan, move: "await_approval", action: "wait", decision: { kind: "hold", reason: "Waiting for the principal's approval." } }, state, state.pendingApproval?.offerId ?? null, context);
+    // Anything they add now goes on the request, so the principal never says yes without having seen it.
+    const more = [...new Set([...uncovered, ...conditions])];
+    return withWrapUp({ ...plan, ...(more.length > 0 ? { openRequests: more, ...(state.onlyByPhone ? { unresolved: [] } : {}) } : {}), move: "await_approval", action: "wait", decision: { kind: "hold", reason: "Waiting for the principal's approval." } }, state, state.pendingApproval?.offerId ?? null, context);
   }
 
   // Accepting the stated terms, with nothing changed. A yes that also asks for something the mandate does
@@ -503,10 +509,12 @@ function chooseMove(state: NegotiationState, interp: Interpretation, deal: DealI
   // A condition the counterparty attached that the terms cannot express: settle it before committing.
   // (Term-level problems — a declined, unresolved or unclear term — are handled below and take precedence.)
   // Asked about once; after that the talk about the price goes on, and the condition goes to the principal with the terms.
+  // Turning our price down for theirs, with a condition beside it, is about the price first: "once that is clear, are you ready?" would skip their no.
+  const refusesOurs = state.onlyByPhone && interp.priceConcern === "objection" && amount !== state.currentAsk;
   const askedCondition = context.counterparty?.questions.some((q) => q.issueKey.startsWith("strategy:conditional:") && q.status !== "open") === true;
   // "Fine at your price, but parts are extra" is told, not left open: it goes to the principal with the terms, with nothing to ask first.
   const added = state.onlyByPhone && view.acceptRequiresApproval && ours === true && !interp.isConsidering && !(interp.offerConditions ?? []).some((c) => CONDITIONAL.test(c));
-  if ((interp.offerConditions ?? []).length > 0 && !added && !(askedCondition && amount !== null) && n && state.currentAsk !== null && plan.declined.length === 0 && plan.unresolved.length === 0 && plan.clarify.length === 0) {
+  if ((interp.offerConditions ?? []).length > 0 && !added && !((askedCondition || refusesOurs) && amount !== null) && n && state.currentAsk !== null && plan.declined.length === 0 && plan.unresolved.length === 0 && plan.clarify.length === 0) {
     const ask = context.freshQuestions.find((q) => q.kind === "conditional" || q.kind === "authority");
     const condition = interp.offerConditions![0]!;
     return {

@@ -25,13 +25,23 @@ class SpokenModel implements StructuredLlm {
   found: Found[] = [];
   readings = 0;
   lines: Array<{ number: number; hindi: string; english: string }> = [];
+  /** How often the lines were written, and which ones the check finds wrong. */
+  written = 0;
+  wrong: number[] = [];
   /** What the checks beside the reading find; "never" stands for one that does not come back. */
   settled: Array<{ asked: string; fact: number }> | "never" = [];
+  /** How long the checks take. */
+  settledAfterMs = 0;
   async generate(request: StructuredRequest): Promise<StructuredResponse> {
     const reply = (json: unknown) => ({ json, rawText: JSON.stringify(json), model: "scripted", latencyMs: 0 });
-    if (request.purpose === "call_lines") return reply({ lines: this.lines });
+    if (request.purpose === "call_lines") {
+      this.written += 1;
+      return reply({ lines: this.lines });
+    }
+    if (request.purpose === "call_lines_check") return reply({ wrong: this.wrong });
     if (request.purpose === "fact_check") {
       if (this.settled === "never") return new Promise(() => undefined);
+      if (this.settledAfterMs > 0) await new Promise((done) => setTimeout(done, this.settledAfterMs));
       return reply({ found: this.settled.flatMap((s) => [{ quote: s.asked, nearest: s.fact, says: "answers", asked: s.asked, fact: s.fact, settles: true }]) });
     }
     this.readings += 1;
@@ -515,7 +525,69 @@ describe("after the principal approved", () => {
     expect(decided.ok).toBe(true);
     await made.line("connected");
     const told = await made.engine.followUp({ sessionId: made.sessionId, channel: "voice", callBack: true });
-    expect(told.ok && told.reply?.text).toMatch(/Good news.*₹20,000/);
+    const text = (told.ok && told.reply?.text) || "";
+    expect(text).toMatch(/it's a yes.*₹20,000/);
+    expect(text).toContain("tomorrow delivery");
+  });
+
+  it("takes the principal's yes as the confirmation they wanted", async () => {
+    const made = await approvedCall();
+    await made.say("Yes, but I need him to confirm the family details first.", is("accepts_stated_terms"), { kind: "condition", quote: "I need him to confirm the family details first" });
+    const pending = (await made.state()).pendingApproval!;
+    await made.line("ended");
+    await made.engine.respondToApproval({ sessionId: made.sessionId, requestId: pending.requestId, decision: "approved" });
+    await made.line("connected");
+    const again = await made.engine.followUp({ sessionId: made.sessionId, channel: "voice", callBack: true });
+    const text = (again.ok && again.reply?.text) || "";
+    expect(text).toContain("condition you mentioned is fine");
+    expect(text).not.toMatch(/details you asked about/);
+  });
+
+  it("does not put a whole sentence of theirs inside hers", async () => {
+    const { say } = await call(deal("pays", 25_000), "hi");
+    await say("Main 26,000 tak aa sakta hoon, bas aaj decide kar do.", offer(26_000), { kind: "condition", quote: "bas aaj decide kar do." });
+    const { text } = await say("Unse confirm kar lo, phir baat karte hain, bye.", is("check_and_return"), is("says_goodbye"));
+    expect(text).not.toContain("decide kar do");
+    expect(text).toMatch(/पूछकर|बात करके|बात होते ही/);
+  });
+
+  it("does not ring back with the same words after they sent her back with a question", async () => {
+    const made = await approvedCall();
+    await made.say("Yes, that works, please just confirm the payment timing and we're good.", is("accepts_stated_terms"), { kind: "condition", quote: "please just confirm the payment timing and we're good" });
+    const pending = (await made.state()).pendingApproval!;
+    await made.line("ended");
+    await made.engine.respondToApproval({ sessionId: made.sessionId, requestId: pending.requestId, decision: "approved" });
+    await made.line("connected");
+    const again = await made.engine.followUp({ sessionId: made.sessionId, channel: "voice", callBack: true });
+    const text = (again.ok && again.reply?.text) || "";
+    expect(text).toContain("₹20,000");
+    expect(text).toMatch(/details you asked about/);
+    expect(text).not.toBe(made.told);
+    expect(text).not.toMatch(/Good news/);
+  });
+
+  it("says once that she will ask, when their question and the approval both need it", async () => {
+    const { say } = await call(deal("receives", 16_000));
+    await say("Twenty thousand is my final price.", offer(20_000), is("final_offer"));
+    const { text } = await say("Yes, okay, but is hosting included and will it be on the map?", is("accepts_stated_terms"), asks("is hosting included?"), asks("will it be on the map?"));
+    expect(text.match(/\bask\b|confirm this with|take this to|find all/g)).toHaveLength(1);
+    expect(text).toMatch(/final only once they confirm/);
+    expect(text).not.toMatch(/your offer stand/);
+  });
+
+  it("answers a no to our price before the condition that came with it", async () => {
+    const { say } = await call(deal("pays", 25_000));
+    await say("It is 24,000.", offer(24_000));
+    const { text } = await say("Your price is difficult, I can only come to 23,000, and the bill must be clear.", offer(23_000), is("price_objection"), { kind: "condition", quote: "the bill must be clear" });
+    expect(text).toContain("₹");
+    expect(text).not.toMatch(/sorted out/);
+  });
+
+  it("says to go through her when asked to deal with the principal, both times", async () => {
+    const { say } = await call(deal("pays", 25_000));
+    await say("Can they join us?", { kind: "asks", quote: "Can they join us?", topic: "talk_to_them", term: null, fact: null });
+    const { text } = await say("Should I send it to them directly?", { kind: "asks", quote: "Should I send it to them directly?", topic: "talk_to_them", term: null, fact: null });
+    expect(text).toMatch(/go through me/);
   });
 
   it("takes a yes with a question beside it to the principal, and never closes on it", async () => {
@@ -712,6 +784,139 @@ describe("what the principal allowed", () => {
     const state = { mandateRevision: 1, approvals: [yes("exception"), yes("acceptance")] } as unknown as Parameters<typeof approvedFor>[0];
     expect(approvedFor(state, "h")?.purpose).toBe("exception");
     expect(approvedFor(state, "other")).toBeNull();
+  });
+});
+
+describe("a line that is not right for this deal", () => {
+  it("is written again, and never said when it stays wrong", async () => {
+    const { engine, spoken, say, sessionId } = await call(deal("receives", 16_000));
+    spoken.lines = Array.from({ length: 12 }, (_, i) => ({ number: i + 1, hindi: "हमें ये चाहिए।", english: "We want one of these." }));
+    spoken.wrong = Array.from({ length: 12 }, (_, i) => i + 1);
+    await engine.greet({ sessionId, channel: "voice", outbound: true });
+    await new Promise((done) => setTimeout(done, 20));
+    expect(spoken.written).toBe(2);
+    const { text } = await say("Tell me about it.", asks("Tell me about it", { fact: 1 }));
+    expect(text).not.toContain("We want one");
+  });
+});
+
+describe("nothing they asked is lost", () => {
+  it("waits a moment for a late check before saying she does not know", async () => {
+    const made = await call(deal("receives", 16_000));
+    made.spoken.lines = Array.from({ length: 12 }, (_, i) => ({ number: i + 1, hindi: "Table साफ़ है।", english: `This is prepared line ${"abcdefghijkl"[i]}.` }));
+    await made.engine.greet({ sessionId: made.sessionId, channel: "voice", outbound: true });
+    await new Promise((done) => setTimeout(done, 20));
+    made.spoken.settled = [{ asked: "when can I see it?", fact: 1 }];
+    made.spoken.settledAfterMs = 450;
+    const { text } = await made.say("Okay, when can I see it?", asks("when can I see it?"));
+    expect(text).toContain("prepared line a");
+  });
+
+  it("tells them she can hear them, and does not take it to the principal", async () => {
+    const { say } = await call(deal("receives", 16_000));
+    const { text } = await say("Hello, can you hear me?", asks("can you hear me?"));
+    expect(text).toContain("Yes, I can hear you.");
+    expect(text).not.toMatch(/\bask\b|find (?:that )?out|not sure/);
+  });
+
+  it("answers a tag question about what she has already said", async () => {
+    const made = await call(deal("receives", 16_000), "hi");
+    made.spoken.lines = Array.from({ length: 12 }, (_, i) => ({ number: i + 1, hindi: "इस पर कोई दाग नहीं हैं।", english: "It has no stains." }));
+    await made.engine.greet({ sessionId: made.sessionId, channel: "voice", outbound: true });
+    await new Promise((done) => setTimeout(done, 20));
+    await made.say("इस पर दाग हैं क्या?", asks("इस पर दाग हैं क्या?", { fact: 1 }));
+    const { text } = await made.say("उसमें कोई दाग तो नहीं हैं, last price?", asks("उसमें कोई दाग तो नहीं हैं", { fact: 1 }), is("lowest_price"));
+    expect(text).toContain("दाग");
+  });
+
+  it("answers the half it knows and says it will ask about the other half", () => {
+    const read = (message: string, first: string, second: string) => expandReading(readMandate(deal("pays", 25_000)), { found: [asks(first, { fact: 1 }), asks(second)] }, ["We have no pets."], message, { matches: [{ quote: message, fact: 1 }, { quote: first, fact: 1 }], complete: true });
+    expect(read("Do they have any pets or non-veg in the family?", "Do they have any pets", "or non-veg in the family?").asks.map((a) => a.fact)).toEqual([1, null]);
+  });
+
+  it("takes a question asked while hanging up along, and says so", async () => {
+    const { say } = await call(deal("receives", 16_000, { name: "Zoya" }));
+    await say("Is there a bill and was it ever repaired?", asks("Is there a bill"), asks("was it ever repaired?"));
+    const { text, ends } = await say("Okay, ask her that also, can she bring it to the metro?", { kind: "next_step", quote: "ask her that also" }, { kind: "wants", quote: "can she bring it to the metro?", name: "delivery to the metro" });
+    expect(ends).toBe(true);
+    expect(text).toMatch(/metro|that too/);
+  });
+
+  it("does not ask for their yes again when they repeat the price being checked", async () => {
+    const { say, state } = await call(deal("pays", 25_000));
+    await say("I want 20,000.", offer(20_000), is("final_offer"));
+    await say("Yes, that is final, ask them.", is("accepts_stated_terms"), is("check_and_return"));
+    expect((await state()).status).toBe("awaiting_approval");
+    const { text } = await say("Tell me by six, 20,000 is fine, parts are extra.", offer(20_000), { kind: "condition", quote: "parts are extra" });
+    expect(text).not.toMatch(/shall I take it|Are you good with that|Is that a yes/);
+    expect((await state()).status).toBe("awaiting_approval");
+    // The principal decides on the terms and on what was added after they were asked.
+    expect((await state()).pendingApproval?.openRequests.join(" ")).toContain("parts are extra");
+  });
+
+  it("does not put our quantity in their mouth beside the one they named", () => {
+    const base = readMandate(deal("receives", 16_000));
+    const value = { type: "quantity", amount: 2, unit: "tonnes" };
+    const view = { ...base, terms: new Map([...base.terms, ["term_q", { ...base.terms.get("term_price")!, id: "term_q", name: "quantity", valueType: "quantity", unit: "tonnes" }]]), defaultPackage: [...base.defaultPackage, { termId: "term_q", value }] } as unknown as typeof base;
+    const read = (message: string) => (expandReading(view, { found: [offer(1, "term_q"), offer(2, "term_q"), offer(18_000)] }, [], message, { matches: [], complete: true }).reading.offer_terms as Array<{ term_id: string; value: { amount: number } }>).filter((t) => t.term_id === "term_q").map((t) => t.value.amount);
+    expect(read("अगर एक tonne देना हो तो 18,000")).toEqual([1]);
+    expect(read("18,000 for one tonne, or for two")).toContain(2);
+  });
+});
+
+describe("asked straight out", () => {
+  it("answers the lowest price with the best there is now, never with the limit", async () => {
+    const { say } = await call(deal("receives", 16_000));
+    await say("Eighteen thousand.", offer(18_000));
+    const { text } = await say("Okay, but what is the lowest you can take?", is("lowest_price"), asks("what is the lowest you can take?", { term: "term_price" }));
+    expect(text).toMatch(/best I can do right now is ₹/);
+    expect(text).not.toMatch(/16,000/);
+  });
+
+  it("hears the price in 'what budget would it need', but only from the one who pays", () => {
+    const read = (side: "pays" | "receives", message: string) => expandReading(readMandate(deal(side, side === "pays" ? 25_000 : 16_000)), { found: [is("asks_private_info")] }, [], message, { matches: [], complete: true });
+    const price = read("receives", "हाँ बोलिए, इसके लिए कितना budget लग रहा है?");
+    expect(price.reading.asks_private_info).toBe(false);
+    expect(price.asks.map((a) => a.termId)).toEqual(["term_price"]);
+    expect(read("pays", "What is your budget?").reading.asks_private_info).toBe(true);
+    expect(read("receives", "What is their lowest budget?").reading.asks_private_info).toBe(true);
+  });
+
+  it("does not take 'as discussed' for a new condition", () => {
+    const conditions = (quote: string) => expandReading(readMandate(deal("pays", 25_000)), { found: [{ kind: "condition", quote }] }, [], quote, { matches: [], complete: true }).reading.offer_conditions;
+    expect(conditions("we can close on the bill and payment terms as discussed")).toEqual([]);
+    expect(conditions("if the bill is included as discussed")).toHaveLength(1);
+  });
+});
+
+describe("a reading that went wrong", () => {
+  const view = readMandate(deal("pays", 25_000));
+  const heard = (message: string, earlier: string[], ...found: Found[]) => expandReading(view, { found }, ["Rhea is getting married on 14 February.", "It has no marks."], message, { matches: [], complete: true }, [], earlier);
+
+  it("does not answer again what they asked before", () => {
+    const before = ["Is delivery free, and does it have any marks?"];
+    expect(heard("The condition was fine, but what is your last price?", before, asks("does it have any marks?", { fact: 2 }), is("lowest_price")).asks).toEqual([]);
+    expect(heard("Does it have any marks or not?", before, asks("Does it have any marks", { fact: 2 })).asks).toHaveLength(1);
+  });
+
+  it("hears that the line is bad, and that they ask who it is", () => {
+    const { asks: asked, reading } = heard("हलो, सुनाई नहीं दे रहा है, कौन बोल रहे हो?", [], is("claims_authority"));
+    expect(asked.map((a) => a.topic)).toEqual(["who_is_calling"]);
+    expect(reading.claims_authority).toBe(false);
+    expect(heard("सुनाई नहीं दे रहा।", []).asks.map((a) => a.topic)).toEqual(["say_it_again"]);
+    expect(heard("Can you hear me?", []).asks).toEqual([]);
+  });
+
+  it("goes back to the person she calls for when they say so in passing", () => {
+    const back = (message: string, ...found: Found[]) => heard(message, [], ...found).reading.check_and_return;
+    expect(back("Yes, please do that and check the bill and payment terms with Dev.")).toBe(true);
+    expect(back("No, that is enough, please get back once Dev confirms.", { kind: "next_step", quote: "please get back once Dev confirms" })).toBe(true);
+    expect(back("I will check the price with Sunita.")).toBe(false);
+    expect(back("Did you check it with Dev?")).toBe(false);
+  });
+
+  it("tells what it knows when asked a little about it", () => {
+    expect(heard("Tell me a little about the wedding... Rhea is getting married when?", [], asks("tell me a little about getting married and the events")).asks.map((a) => a.fact)).toEqual([1, 2]);
   });
 });
 
